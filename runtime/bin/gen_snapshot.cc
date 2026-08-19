@@ -114,7 +114,8 @@ static const char* const kSnapshotKindNames[] = {
   V(macho_object, macho_object_filename)                                       \
   V(loading_unit_manifest, loading_unit_manifest_filename)                     \
   V(save_debugging_info, debugging_info_filename)                              \
-  V(save_obfuscation_map, obfuscation_map_filename)
+  V(save_obfuscation_map, obfuscation_map_filename)                            \
+  V(load_obfuscation_map, load_obfuscation_map_filename)
 
 #define BOOL_OPTIONS_LIST(V)                                                   \
   V(compile_all, compile_all)                                                  \
@@ -170,6 +171,7 @@ static void PrintUsage() {
 "[--obfuscate]                                                               \n"
 "[--save-debugging-info=<debug-filename>]                                    \n"
 "[--save-obfuscation-map=<map-filename>]                                     \n"
+"[--load-obfuscation-map=<map-filename>]                                     \n"
 "<dart-kernel-file>                                                          \n"
 "                                                                            \n"
 "To create an AOT application snapshot as an ELF shared library:             \n"
@@ -179,6 +181,7 @@ static void PrintUsage() {
 "[--obfuscate]                                                               \n"
 "[--save-debugging-info=<debug-filename>]                                    \n"
 "[--save-obfuscation-map=<map-filename>]                                     \n"
+"[--load-obfuscation-map=<map-filename>]                                     \n"
 "<dart-kernel-file>                                                          \n"
 "                                                                            \n"
 "To create an AOT application snapshot as an Mach-O dynamic library (dylib): \n"
@@ -188,13 +191,16 @@ static void PrintUsage() {
 "[--obfuscate]                                                               \n"
 "[--save-debugging-info=<debug-filename>]                                    \n"
 "[--save-obfuscation-map=<map-filename>]                                     \n"
+"[--load-obfuscation-map=<map-filename>]                                     \n"
 "<dart-kernel-file>                                                          \n"
 "                                                                            \n"
 "AOT snapshots can be obfuscated: that is all identifiers will be renamed    \n"
 "during compilation. This mode is enabled with --obfuscate flag. Mapping     \n"
 "between original and obfuscated names can be serialized as a JSON array     \n"
-"using --save-obfuscation-map=<filename> option. See dartbug.com/30524       \n"
-"for implementation details and limitations of the obfuscation pass.         \n"
+"using --save-obfuscation-map=<filename> option. A previously saved map can  \n"
+"be loaded using --load-obfuscation-map=<filename> to ensure consistent      \n"
+"obfuscation across separate compilations. See dartbug.com/30524 for         \n"
+"implementation details and limitations of the obfuscation pass.             \n"
 "                                                                            \n"
 "\n");
   if (verbose) {
@@ -313,6 +319,13 @@ static int ParseArguments(int argc,
   if (!obfuscate && obfuscation_map_filename != nullptr) {
     Syslog::PrintErr(
         "--save-obfuscation_map=<...> should only be specified when "
+        "obfuscation is enabled by the --obfuscate flag.\n\n");
+    return -1;
+  }
+
+  if (!obfuscate && load_obfuscation_map_filename != nullptr) {
+    Syslog::PrintErr(
+        "--load-obfuscation-map=<...> should only be specified when "
         "obfuscation is enabled by the --obfuscate flag.\n\n");
     return -1;
   }
@@ -892,6 +905,12 @@ int main(int argc, char** argv) {
     // so generated code should not depend on the CPU features
     // of the system where snapshot was generated.
     vm_options.AddArgument("--target_unknown_cpu");
+    // The map has to be in place before kernel translation renames anything,
+    // which is earlier than any embedder call can reach, so the VM reads it.
+    if (load_obfuscation_map_filename != nullptr) {
+      vm_options.AddArgument(Utils::SCreate("--load_obfuscation_map=%s",
+                                            load_obfuscation_map_filename));
+    }
   } else if (snapshot_kind == kAppJIT) {
     // App-jit snapshot can be deployed to another machine,
     // so generated code should not depend on the CPU features
