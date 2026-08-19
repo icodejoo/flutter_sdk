@@ -500,6 +500,11 @@ class Obfuscator : public ValueObject {
   // Serialize renaming map as a mallocated array of strings.
   static const char** SerializeMap(Thread* thread);
 
+  // Restore a renaming map produced by SerializeMap, so that a separate
+  // compilation renames shared identifiers exactly as the previous one did.
+  // |pairs| is the flat original/renamed sequence; both must be Symbols.
+  static void DeserializeMap(Thread* thread, const GrowableObjectArray& pairs);
+
   void PreventRenaming(const char* name);
   void PreventRenaming(const String& name) { state_->PreventRenaming(name); }
 
@@ -514,6 +519,9 @@ class Obfuscator : public ValueObject {
   static constexpr intptr_t kSavedStateNameIndex = 0;
   static constexpr intptr_t kSavedStateRenamesIndex = 1;
   static constexpr intptr_t kSavedStateSize = 2;
+
+  // Size of the buffer holding the last used rename.
+  static constexpr intptr_t kMaxRenameLength = 100;
 
   static ArrayPtr GetRenamesFromSavedState(const Array& saved_state) {
     Array& renames = Array::Handle();
@@ -598,7 +606,7 @@ class Obfuscator : public ValueObject {
 
     // Last used rename. Renames are only using a-zA-Z characters
     // and are generated in order: a, b, ..., z, A, ..., Z, aa, ba, ...
-    char name_[100];
+    char name_[kMaxRenameLength];
 
     ObfuscationMap renames_;
 
