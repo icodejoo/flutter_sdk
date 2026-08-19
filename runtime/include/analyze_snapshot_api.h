@@ -22,6 +22,12 @@ void Dart_DumpSnapshotInformationAsJson(
     char** buffer,
     intptr_t* buffer_length);
 
+// flutter_hot_patcher B2: Shorebird-compatible output.
+void Dart_DumpSnapshotInformationShorebirdAsJson(
+    const Dart_SnapshotAnalyzerInformation& info,
+    char** out,
+    intptr_t* out_len);
+
 }  // namespace snapshot_analyzer
 }  // namespace dart
 
