@@ -404,8 +404,35 @@ struct simd128_value_t {
 #endif
 #endif
 #elif defined(TARGET_ARCH_ARM64)
-#if !defined(HOST_ARCH_ARM64)
+// flutter_hot_patcher A1/C3: on an arm64 host targeting arm64 we still want the
+// Simulator, but "the Simulator is compiled in" and "code generation targets the
+// Simulator" are two different things that upstream conflates under one macro:
+//
+//   DART_INCLUDE_SIMULATOR  changes CODE GENERATION. RuntimeEntry::GetEntryPoint()
+//                           returns a redirection address, and that address is
+//                           baked into stubs and compiled code, which then
+//                           CANNOT execute natively.
+//   SIMULATOR_AVAILABLE     only compiles the Simulator class in.
+//
+// Hot patching needs the latter without the former: base code must stay natively
+// executable at full speed, while patch code -- mapped read-only, so not
+// natively executable -- is run by the Simulator, entered through SimBridge.
+//
+// FHP_NO_SIMULATOR_CODEGEN selects the split build. Without it behaviour is
+// unchanged from A1, so existing configurations keep working.
+//
+// NB: upstream 3.12.2 renamed USING_SIMULATOR -> DART_INCLUDE_SIMULATOR and added
+// TARGET_HOST_MISMATCH, but that new macro is only consumed by cpu_arm.cc for
+// IS_SIMARM_HOST64 and is unrelated to FFI -- it is NOT this split.
+#if !defined(FHP_NO_SIMULATOR_CODEGEN)
 #define DART_INCLUDE_SIMULATOR 1
+#endif
+#define SIMULATOR_AVAILABLE 1
+#if defined(HOST_ARCH_ARM64)
+// flutter_hot_patcher: upstream disables some features purely because host and
+// target ABIs differ under a simulator build. Here the ABIs are identical, so
+// anything gated only by that barrier (notably dart:ffi) must stay enabled.
+#define SIMULATOR_HOST_ARCH_MATCH 1
 #endif
 #elif defined(TARGET_ARCH_RISCV32)
 #if !defined(HOST_ARCH_RISCV32)
@@ -417,6 +444,11 @@ struct simd128_value_t {
 #endif
 #else
 #error Unknown architecture.
+#endif
+
+// Wherever code generation targets the Simulator, the Simulator is compiled in.
+#if defined(DART_INCLUDE_SIMULATOR) && !defined(SIMULATOR_AVAILABLE)
+#define SIMULATOR_AVAILABLE 1
 #endif
 
 #if !defined(DART_TARGET_OS_ANDROID) && !defined(DART_TARGET_OS_FUCHSIA) &&    \
