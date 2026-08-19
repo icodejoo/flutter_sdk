@@ -187,7 +187,7 @@ DEFINE_NATIVE_ENTRY(Float32x4_abs, 0, 1) {
 static float vminf(float f1, float f2) {
   if (f1 == f2) {
     // take care of (-0.0) < 0.0, (they are equal according to minss)
-    auto result = signbit(f1) ? f1 : f2;
+    auto result = __builtin_signbit(f1) ? f1 : f2;
     return result;
   }
   auto result = f1 > f2 ? f2 : f1;
@@ -197,7 +197,7 @@ static float vminf(float f1, float f2) {
 static float vmaxf(float f1, float f2) {
   if (f1 == f2) {
     // take care of (-0.0) < 0.0, (they are equal according to minss)
-    auto result = signbit(f1) ? f2 : f1;
+    auto result = __builtin_signbit(f1) ? f2 : f1;
     return result;
   }
   auto result = f1 < f2 ? f2 : f1;
@@ -767,7 +767,7 @@ DEFINE_NATIVE_ENTRY(Float64x2_abs, 0, 1) {
 static double vmind(double f1, double f2) {
   if (f1 == f2) {
     // take care of (-0.0) < 0.0, (they are equal according to minss)
-    return signbit(f1) ? f1 : f2;
+    return __builtin_signbit(f1) ? f1 : f2;
   }
   return f1 > f2 ? f2 : f1;
 }
@@ -775,7 +775,7 @@ static double vmind(double f1, double f2) {
 static double vmaxd(double f1, double f2) {
   if (f1 == f2) {
     // take care of (-0.0) < 0.0, (they are equal according to minss)
-    return signbit(f1) ? f2 : f1;
+    return __builtin_signbit(f1) ? f2 : f1;
   }
   return f1 < f2 ? f2 : f1;
 }

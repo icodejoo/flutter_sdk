@@ -1458,15 +1458,15 @@ void ConstantPropagator::VisitDoubleTestOp(DoubleTestOpInstr* instr) {
     const double double_value = ToDouble(value);
     switch (instr->op_kind()) {
       case MethodRecognizer::kDouble_getIsNaN: {
-        result = isnan(double_value);
+        result = __builtin_isnan(double_value);
         break;
       }
       case MethodRecognizer::kDouble_getIsInfinite: {
-        result = isinf(double_value);
+        result = __builtin_isinf(double_value);
         break;
       }
       case MethodRecognizer::kDouble_getIsNegative: {
-        result = signbit(double_value) && !isnan(double_value);
+        result = __builtin_signbit(double_value) && !__builtin_isnan(double_value);
         break;
       }
       default:

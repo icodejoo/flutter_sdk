@@ -2827,34 +2827,34 @@ void Simulator::InterpretFNMADD(Instr instr) {
 //  canonical NaN. If only one operand is a NaN, the result is the non-NaN
 //  operand."
 static double rv_fmin(double x, double y) {
-  if (isnan(x) && isnan(y)) return std::numeric_limits<double>::quiet_NaN();
-  if (isnan(x)) return y;
-  if (isnan(y)) return x;
-  if (x == y) return signbit(x) ? x : y;
+  if (__builtin_isnan(x) && __builtin_isnan(y)) return std::numeric_limits<double>::quiet_NaN();
+  if (__builtin_isnan(x)) return y;
+  if (__builtin_isnan(y)) return x;
+  if (x == y) return __builtin_signbit(x) ? x : y;
   return fmin(x, y);
 }
 
 static double rv_fmax(double x, double y) {
-  if (isnan(x) && isnan(y)) return std::numeric_limits<double>::quiet_NaN();
-  if (isnan(x)) return y;
-  if (isnan(y)) return x;
-  if (x == y) return signbit(x) ? y : x;
+  if (__builtin_isnan(x) && __builtin_isnan(y)) return std::numeric_limits<double>::quiet_NaN();
+  if (__builtin_isnan(x)) return y;
+  if (__builtin_isnan(y)) return x;
+  if (x == y) return __builtin_signbit(x) ? y : x;
   return fmax(x, y);
 }
 
 static float rv_fminf(float x, float y) {
-  if (isnan(x) && isnan(y)) return std::numeric_limits<float>::quiet_NaN();
-  if (isnan(x)) return y;
-  if (isnan(y)) return x;
-  if (x == y) return signbit(x) ? x : y;
+  if (__builtin_isnan(x) && __builtin_isnan(y)) return std::numeric_limits<float>::quiet_NaN();
+  if (__builtin_isnan(x)) return y;
+  if (__builtin_isnan(y)) return x;
+  if (x == y) return __builtin_signbit(x) ? x : y;
   return fminf(x, y);
 }
 
 static float rv_fmaxf(float x, float y) {
-  if (isnan(x) && isnan(y)) return std::numeric_limits<float>::quiet_NaN();
-  if (isnan(x)) return y;
-  if (isnan(y)) return x;
-  if (x == y) return signbit(x) ? y : x;
+  if (__builtin_isnan(x) && __builtin_isnan(y)) return std::numeric_limits<float>::quiet_NaN();
+  if (__builtin_isnan(x)) return y;
+  if (__builtin_isnan(y)) return x;
+  if (x == y) return __builtin_signbit(x) ? y : x;
   return fmaxf(x, y);
 }
 
@@ -2862,26 +2862,26 @@ static float rv_fmaxf(float x, float y) {
 //  instructions, except that if either input is NaN, the result is the
 //  canonical NaN."
 static double rv_fminm(double x, double y) {
-  if (isnan(x) || isnan(y)) return std::numeric_limits<double>::quiet_NaN();
-  if (x == y) return signbit(x) ? x : y;
+  if (__builtin_isnan(x) || __builtin_isnan(y)) return std::numeric_limits<double>::quiet_NaN();
+  if (x == y) return __builtin_signbit(x) ? x : y;
   return fmin(x, y);
 }
 
 static double rv_fmaxm(double x, double y) {
-  if (isnan(x) || isnan(y)) return std::numeric_limits<double>::quiet_NaN();
-  if (x == y) return signbit(x) ? y : x;
+  if (__builtin_isnan(x) || __builtin_isnan(y)) return std::numeric_limits<double>::quiet_NaN();
+  if (x == y) return __builtin_signbit(x) ? y : x;
   return fmax(x, y);
 }
 
 static float rv_fminmf(float x, float y) {
-  if (isnan(x) || isnan(y)) return std::numeric_limits<float>::quiet_NaN();
-  if (x == y) return signbit(x) ? x : y;
+  if (__builtin_isnan(x) || __builtin_isnan(y)) return std::numeric_limits<float>::quiet_NaN();
+  if (x == y) return __builtin_signbit(x) ? x : y;
   return fminf(x, y);
 }
 
 static float rv_fmaxmf(float x, float y) {
-  if (isnan(x) || isnan(y)) return std::numeric_limits<float>::quiet_NaN();
-  if (x == y) return signbit(x) ? y : x;
+  if (__builtin_isnan(x) || __builtin_isnan(y)) return std::numeric_limits<float>::quiet_NaN();
+  if (x == y) return __builtin_signbit(x) ? y : x;
   return fmaxf(x, y);
 }
 
@@ -2896,15 +2896,15 @@ static uintx_t fclass(float x) {
 
   switch (fpclassify(x)) {
     case FP_INFINITE:
-      return signbit(x) ? kFClassNegInfinity : kFClassPosInfinity;
+      return __builtin_signbit(x) ? kFClassNegInfinity : kFClassPosInfinity;
     case FP_NAN:
       return is_quiet(x) ? kFClassQuietNan : kFClassSignallingNan;
     case FP_ZERO:
-      return signbit(x) ? kFClassNegZero : kFClassPosZero;
+      return __builtin_signbit(x) ? kFClassNegZero : kFClassPosZero;
     case FP_SUBNORMAL:
-      return signbit(x) ? kFClassNegSubnormal : kFClassPosSubnormal;
+      return __builtin_signbit(x) ? kFClassNegSubnormal : kFClassPosSubnormal;
     case FP_NORMAL:
-      return signbit(x) ? kFClassNegNormal : kFClassPosNormal;
+      return __builtin_signbit(x) ? kFClassNegNormal : kFClassPosNormal;
     default:
       UNREACHABLE();
       return 0;
@@ -2922,15 +2922,15 @@ static uintx_t fclass(double x) {
 
   switch (fpclassify(x)) {
     case FP_INFINITE:
-      return signbit(x) ? kFClassNegInfinity : kFClassPosInfinity;
+      return __builtin_signbit(x) ? kFClassNegInfinity : kFClassPosInfinity;
     case FP_NAN:
       return is_quiet(x) ? kFClassQuietNan : kFClassSignallingNan;
     case FP_ZERO:
-      return signbit(x) ? kFClassNegZero : kFClassPosZero;
+      return __builtin_signbit(x) ? kFClassNegZero : kFClassPosZero;
     case FP_SUBNORMAL:
-      return signbit(x) ? kFClassNegSubnormal : kFClassPosSubnormal;
+      return __builtin_signbit(x) ? kFClassNegSubnormal : kFClassPosSubnormal;
     case FP_NORMAL:
-      return signbit(x) ? kFClassNegNormal : kFClassPosNormal;
+      return __builtin_signbit(x) ? kFClassNegNormal : kFClassPosNormal;
     default:
       UNREACHABLE();
       return 0;

@@ -18,11 +18,11 @@ namespace dart {
 namespace compiler {
 
 TEST_CASE(ReciprocalOps) {
-  EXPECT_EQ(true, isinf(ReciprocalEstimate(-0.0f)));
-  EXPECT_EQ(true, signbit(ReciprocalEstimate(-0.0f)));
-  EXPECT_EQ(true, isinf(ReciprocalEstimate(0.0f)));
-  EXPECT_EQ(true, !signbit(ReciprocalEstimate(0.0f)));
-  EXPECT_EQ(true, isnan(ReciprocalEstimate(NAN)));
+  EXPECT_EQ(true, __builtin_isinf(ReciprocalEstimate(-0.0f)));
+  EXPECT_EQ(true, __builtin_signbit(ReciprocalEstimate(-0.0f)));
+  EXPECT_EQ(true, __builtin_isinf(ReciprocalEstimate(0.0f)));
+  EXPECT_EQ(true, !__builtin_signbit(ReciprocalEstimate(0.0f)));
+  EXPECT_EQ(true, __builtin_isnan(ReciprocalEstimate(NAN)));
 
 #define AS_UINT32(v) (bit_cast<uint32_t, float>(v))
 #define EXPECT_BITWISE_EQ(a, b) EXPECT_EQ(AS_UINT32(a), AS_UINT32(b))
@@ -37,17 +37,17 @@ TEST_CASE(ReciprocalOps) {
   EXPECT_BITWISE_EQ(2.0f, ReciprocalStep(kNegInfinity, 0.0f));
   EXPECT_BITWISE_EQ(2.0f, ReciprocalStep(kPosInfinity, -0.0f));
   EXPECT_BITWISE_EQ(2.0f, ReciprocalStep(kNegInfinity, -0.0f));
-  EXPECT_EQ(true, isnan(ReciprocalStep(NAN, 1.0f)));
-  EXPECT_EQ(true, isnan(ReciprocalStep(1.0f, NAN)));
+  EXPECT_EQ(true, __builtin_isnan(ReciprocalStep(NAN, 1.0f)));
+  EXPECT_EQ(true, __builtin_isnan(ReciprocalStep(1.0f, NAN)));
 
-  EXPECT_EQ(true, isnan(ReciprocalSqrtEstimate(-1.0f)));
-  EXPECT_EQ(true, isnan(ReciprocalSqrtEstimate(kNegInfinity)));
-  EXPECT_EQ(true, isnan(ReciprocalSqrtEstimate(-1.0f)));
-  EXPECT_EQ(true, isinf(ReciprocalSqrtEstimate(-0.0f)));
-  EXPECT_EQ(true, signbit(ReciprocalSqrtEstimate(-0.0f)));
-  EXPECT_EQ(true, isinf(ReciprocalSqrtEstimate(0.0f)));
-  EXPECT_EQ(true, !signbit(ReciprocalSqrtEstimate(0.0f)));
-  EXPECT_EQ(true, isnan(ReciprocalSqrtEstimate(NAN)));
+  EXPECT_EQ(true, __builtin_isnan(ReciprocalSqrtEstimate(-1.0f)));
+  EXPECT_EQ(true, __builtin_isnan(ReciprocalSqrtEstimate(kNegInfinity)));
+  EXPECT_EQ(true, __builtin_isnan(ReciprocalSqrtEstimate(-1.0f)));
+  EXPECT_EQ(true, __builtin_isinf(ReciprocalSqrtEstimate(-0.0f)));
+  EXPECT_EQ(true, __builtin_signbit(ReciprocalSqrtEstimate(-0.0f)));
+  EXPECT_EQ(true, __builtin_isinf(ReciprocalSqrtEstimate(0.0f)));
+  EXPECT_EQ(true, !__builtin_signbit(ReciprocalSqrtEstimate(0.0f)));
+  EXPECT_EQ(true, __builtin_isnan(ReciprocalSqrtEstimate(NAN)));
   EXPECT_BITWISE_EQ(0.0f, ReciprocalSqrtEstimate(kPosInfinity));
 
   EXPECT_BITWISE_EQ(1.5f, ReciprocalSqrtStep(0.0f, kPosInfinity));
@@ -58,8 +58,8 @@ TEST_CASE(ReciprocalOps) {
   EXPECT_BITWISE_EQ(1.5f, ReciprocalSqrtStep(kNegInfinity, 0.0f));
   EXPECT_BITWISE_EQ(1.5f, ReciprocalSqrtStep(kPosInfinity, -0.0f));
   EXPECT_BITWISE_EQ(1.5f, ReciprocalSqrtStep(kNegInfinity, -0.0f));
-  EXPECT_EQ(true, isnan(ReciprocalSqrtStep(NAN, 1.0f)));
-  EXPECT_EQ(true, isnan(ReciprocalSqrtStep(1.0f, NAN)));
+  EXPECT_EQ(true, __builtin_isnan(ReciprocalSqrtStep(NAN, 1.0f)));
+  EXPECT_EQ(true, __builtin_isnan(ReciprocalSqrtStep(1.0f, NAN)));
 
 #undef AS_UINT32
 #undef EXPECT_BITWISE_EQ
@@ -3455,7 +3455,7 @@ ASSEMBLER_TEST_RUN(Vminqs_zero, test) {
   if (TargetCPUFeatures::neon_supported()) {
     typedef float (*Tst)() DART_UNUSED;
     float res = EXECUTE_TEST_CODE_FLOAT(Tst, test->entry());
-    EXPECT_EQ(true, signbit(res) && (res == 0.0));
+    EXPECT_EQ(true, __builtin_signbit(res) && (res == 0.0));
   }
 }
 
@@ -3506,7 +3506,7 @@ ASSEMBLER_TEST_RUN(Vmaxqs_zero, test) {
   if (TargetCPUFeatures::neon_supported()) {
     typedef float (*Tst)() DART_UNUSED;
     float res = EXECUTE_TEST_CODE_FLOAT(Tst, test->entry());
-    EXPECT_EQ(true, !signbit(res) && (res == 0.0));
+    EXPECT_EQ(true, !__builtin_signbit(res) && (res == 0.0));
   }
 }
 

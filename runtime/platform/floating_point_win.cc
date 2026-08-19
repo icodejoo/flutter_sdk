@@ -16,7 +16,7 @@ double fmod_ieee(double x, double y) {
   // If dividend is finite and divisor is an infinity or
   //    dividend is a zero and divisor is nonzero finite,
   // then dividend is returned.
-  if (!(_finite(x) && (!_finite(y) && !isnan(y))) &&
+  if (!(_finite(x) && (!_finite(y) && !__builtin_isnan(y))) &&
       !(x == 0 && (y != 0 && _finite(y)))) {
     x = fmod(x, y);
   }

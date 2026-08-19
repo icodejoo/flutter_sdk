@@ -639,7 +639,7 @@ ISOLATE_UNIT_TEST_CASE(Double) {
     EXPECT(!dbl1.OperatorEquals(Smi::Handle(Smi::New(3))));
     EXPECT(!dbl1.OperatorEquals(Double::Handle()));
     const Double& nan0 = Double::Handle(Double::New(NAN));
-    EXPECT(isnan(nan0.value()));
+    EXPECT(__builtin_isnan(nan0.value()));
     EXPECT(nan0.IsIdenticalTo(nan0));
     EXPECT(nan0.CanonicalizeEquals(nan0));
     EXPECT(!nan0.OperatorEquals(nan0));
@@ -647,8 +647,8 @@ ISOLATE_UNIT_TEST_CASE(Double) {
         Double::Handle(Double::New(bit_cast<double>(kMaxUint64 - 0)));
     const Double& nan2 =
         Double::Handle(Double::New(bit_cast<double>(kMaxUint64 - 1)));
-    EXPECT(isnan(nan1.value()));
-    EXPECT(isnan(nan2.value()));
+    EXPECT(__builtin_isnan(nan1.value()));
+    EXPECT(__builtin_isnan(nan2.value()));
     EXPECT(!nan1.IsIdenticalTo(nan2));
     EXPECT(!nan1.CanonicalizeEquals(nan2));
     EXPECT(!nan1.OperatorEquals(nan2));

@@ -3809,11 +3809,11 @@ ASSEMBLER_TEST_RUN(BitCastIntegerToSingle, test) {
   EXPECT_EQ(42.0f, CallF(test->entry(), sign_extend(bit_cast<int32_t>(42.0f))));
   EXPECT_EQ(-42.0f,
             CallF(test->entry(), sign_extend(bit_cast<int32_t>(-42.0f))));
-  EXPECT_EQ(true, isnan(CallF(test->entry(),
+  EXPECT_EQ(true, __builtin_isnan(CallF(test->entry(),
                               sign_extend(bit_cast<int32_t>(
                                   std::numeric_limits<float>::quiet_NaN())))));
   EXPECT_EQ(true,
-            isnan(CallF(test->entry(),
+            __builtin_isnan(CallF(test->entry(),
                         sign_extend(bit_cast<int32_t>(
                             std::numeric_limits<float>::signaling_NaN())))));
   EXPECT_EQ(std::numeric_limits<float>::infinity(),
@@ -4302,9 +4302,9 @@ ASSEMBLER_TEST_RUN(DoubleToSingle, test) {
   EXPECT_EQ(0.0f, CallF(test->entry(), 0.0));
   EXPECT_EQ(42.0f, CallF(test->entry(), 42.0));
   EXPECT_EQ(-42.0f, CallF(test->entry(), -42.0));
-  EXPECT_EQ(true, isnan(CallF(test->entry(),
+  EXPECT_EQ(true, __builtin_isnan(CallF(test->entry(),
                               std::numeric_limits<double>::quiet_NaN())));
-  EXPECT_EQ(true, isnan(CallF(test->entry(),
+  EXPECT_EQ(true, __builtin_isnan(CallF(test->entry(),
                               std::numeric_limits<double>::signaling_NaN())));
   EXPECT_EQ(std::numeric_limits<float>::infinity(),
             CallF(test->entry(), std::numeric_limits<double>::infinity()));
@@ -4324,9 +4324,9 @@ ASSEMBLER_TEST_RUN(SingleToDouble, test) {
   EXPECT_EQ(0.0, CallD(test->entry(), 0.0f));
   EXPECT_EQ(42.0, CallD(test->entry(), 42.0f));
   EXPECT_EQ(-42.0, CallD(test->entry(), -42.0f));
-  EXPECT_EQ(true, isnan(CallD(test->entry(),
+  EXPECT_EQ(true, __builtin_isnan(CallD(test->entry(),
                               std::numeric_limits<float>::quiet_NaN())));
-  EXPECT_EQ(true, isnan(CallD(test->entry(),
+  EXPECT_EQ(true, __builtin_isnan(CallD(test->entry(),
                               std::numeric_limits<float>::signaling_NaN())));
   EXPECT_EQ(std::numeric_limits<double>::infinity(),
             CallD(test->entry(), std::numeric_limits<float>::infinity()));
@@ -4340,7 +4340,7 @@ ASSEMBLER_TEST_GENERATE(NaNBoxing, assembler) {
 }
 ASSEMBLER_TEST_RUN(NaNBoxing, test) {
   EXPECT_DISASSEMBLY("00008067 ret\n");
-  EXPECT_EQ(true, isnan(CallD(test->entry(), 42.0f)));
+  EXPECT_EQ(true, __builtin_isnan(CallD(test->entry(), 42.0f)));
 }
 
 ASSEMBLER_TEST_GENERATE(DoubleEqual, assembler) {
@@ -4921,11 +4921,11 @@ ASSEMBLER_TEST_RUN(BitCastIntegerToDouble, test) {
   EXPECT_EQ(-0.0, CallD(test->entry(), bit_cast<int64_t>(-0.0)));
   EXPECT_EQ(42.0, CallD(test->entry(), bit_cast<int64_t>(42.0)));
   EXPECT_EQ(-42.0, CallD(test->entry(), bit_cast<int64_t>(-42.0)));
-  EXPECT_EQ(true, isnan(CallD(test->entry(),
+  EXPECT_EQ(true, __builtin_isnan(CallD(test->entry(),
                               bit_cast<int64_t>(
                                   std::numeric_limits<double>::quiet_NaN()))));
   EXPECT_EQ(true,
-            isnan(CallD(test->entry(),
+            __builtin_isnan(CallD(test->entry(),
                         bit_cast<int64_t>(
                             std::numeric_limits<double>::signaling_NaN()))));
   EXPECT_EQ(std::numeric_limits<double>::infinity(),
