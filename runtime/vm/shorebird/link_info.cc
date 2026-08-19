@@ -40,6 +40,14 @@ DEFINE_FLAG(charp,
             print_field_table_link_debug_info_to,
             nullptr,
             "Write field table link info as JSON, for debugging");
+DEFINE_FLAG(charp,
+            print_dispatch_table_link_info_to,
+            nullptr,
+            "Write dispatch table link info as a binary file");
+DEFINE_FLAG(charp,
+            print_dispatch_table_link_debug_info_to,
+            nullptr,
+            "Write dispatch table link info as JSON, for debugging");
 
 namespace {
 
@@ -316,6 +324,76 @@ void PrintClassTableLinkInfoIfRequested(Thread* thread) {
   if (want_binary) info->WriteToFile(FLAG_print_class_table_link_info_to);
   if (want_json) {
     info->WriteDebugInfoToFile(FLAG_print_class_table_link_debug_info_to);
+  }
+}
+
+
+void DispatchTableLinkInfo::WriteToFile(const char* path) const {
+  MallocWriteStream stream(/*initial_size=*/64 * KB);
+  stream.WriteUnsigned<intptr_t>(static_cast<intptr_t>(selectors_.size()));
+  for (const SelectorRowInfo& row : selectors_) {
+    stream.WriteUnsigned<intptr_t>(row.offset);
+    WriteString(&stream, row.hash);
+    stream.WriteUnsigned<intptr_t>(static_cast<intptr_t>(row.ranges.size()));
+    for (const auto& range : row.ranges) {
+      stream.WriteUnsigned<intptr_t>(range.first);
+      stream.WriteUnsigned<intptr_t>(range.second);
+    }
+  }
+  CallbackFile file(path);
+  if (file.is_open()) {
+    file.Write(stream.buffer(), stream.bytes_written());
+  }
+}
+
+void DispatchTableLinkInfo::WriteDebugInfoToFile(const char* path) const {
+  JSONWriter js;
+  js.OpenObject();
+  js.PrintProperty64("num_selectors", static_cast<int64_t>(selectors_.size()));
+  js.OpenArray("selectors");
+  for (const SelectorRowInfo& row : selectors_) {
+    js.OpenObject();
+    js.PrintProperty64("offset", row.offset);
+    js.PrintProperty("hash", row.hash.c_str());
+    js.OpenArray("ranges");
+    for (const auto& range : row.ranges) {
+      js.OpenArray();
+      js.PrintValue64(range.first);
+      js.PrintValue64(range.second);
+      js.CloseArray();
+    }
+    js.CloseArray();
+    js.CloseObject();
+  }
+  js.CloseArray();
+  js.CloseObject();
+
+  char* output = nullptr;
+  intptr_t output_length = 0;
+  js.Steal(&output, &output_length);
+  CallbackFile file(path);
+  if (file.is_open()) {
+    file.Write(output, output_length);
+  }
+  free(output);
+}
+
+bool WantsDispatchTableLinkInfo() {
+  return FLAG_print_dispatch_table_link_info_to != nullptr ||
+         FLAG_print_dispatch_table_link_debug_info_to != nullptr;
+}
+
+void PrintDispatchTableLinkInfoIfRequested(
+    Thread* thread,
+    std::vector<SelectorRowInfo> selectors) {
+  if (!WantsDispatchTableLinkInfo()) return;
+  auto* info =
+      new (thread->zone()) DispatchTableLinkInfo(std::move(selectors));
+  if (FLAG_print_dispatch_table_link_info_to != nullptr) {
+    info->WriteToFile(FLAG_print_dispatch_table_link_info_to);
+  }
+  if (FLAG_print_dispatch_table_link_debug_info_to != nullptr) {
+    info->WriteDebugInfoToFile(FLAG_print_dispatch_table_link_debug_info_to);
   }
 }
 

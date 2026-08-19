@@ -6,6 +6,8 @@
 
 #include "vm/compiler/aot/dispatch_table_generator.h"
 
+#include "vm/shorebird/link_info.h"
+
 #include <memory>
 
 #include "vm/compiler/frontend/kernel_translation_helper.h"
@@ -417,6 +419,25 @@ void DispatchTableGenerator::Initialize(ClassTable* table) {
   NumberSelectors();
   SetupSelectorRows();
   ComputeSelectorOffsets();
+
+  // flutter_hot_patcher: their GetDispatchTableLinkInfo is a member of this
+  // class because SelectorRow is local to this translation unit. Offsets are
+  // only valid once ComputeSelectorOffsets has run.
+  if (WantsDispatchTableLinkInfo()) {
+    std::vector<SelectorRowInfo> rows;
+    for (intptr_t i = 0; i < table_rows_.length(); i++) {
+      SelectorRow* row = table_rows_[i];
+      if (!row->IsAllocated()) continue;
+      SelectorRowInfo info;
+      info.offset = row->selector()->offset;
+      const GrowableArray<Interval>& ranges = row->ranges();
+      for (intptr_t j = 0; j < ranges.length(); j++) {
+        info.ranges.emplace_back(ranges[j].begin(), ranges[j].end());
+      }
+      rows.push_back(std::move(info));
+    }
+    PrintDispatchTableLinkInfoIfRequested(Thread::Current(), std::move(rows));
+  }
 }
 
 void DispatchTableGenerator::ReadTableSelectorInfo() {

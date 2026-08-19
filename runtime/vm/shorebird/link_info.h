@@ -83,6 +83,39 @@ class FieldTableLinkInfo : public ZoneObject {
   intptr_t max_field_id_;
 };
 
+// Link information describing one dispatch-table selector row.
+struct SelectorRowInfo {
+  intptr_t offset;                                   // assigned table offset
+  std::string hash;                                  // empty in every sample so far
+  std::vector<std::pair<intptr_t, intptr_t>> ranges;  // Interval begin/end, end exclusive
+};
+
+class DispatchTableLinkInfo : public ZoneObject {
+ public:
+  explicit DispatchTableLinkInfo(std::vector<SelectorRowInfo> selectors)
+      : selectors_(std::move(selectors)) {}
+
+  const std::vector<SelectorRowInfo>& selectors() const { return selectors_; }
+
+  // count, { offset, hash, nranges, (lo,hi) * nranges }. No trailing scalar,
+  // unlike the class and field tables.
+  void WriteToFile(const char* path) const;
+  void WriteDebugInfoToFile(const char* path) const;
+
+ private:
+  std::vector<SelectorRowInfo> selectors_;
+};
+
+// Honour the dispatch table flags. Called from DispatchTableGenerator, which is
+// the only place with access to the selector rows.
+void PrintDispatchTableLinkInfoIfRequested(
+    Thread* thread,
+    std::vector<SelectorRowInfo> selectors);
+
+// True when either dispatch table flag is set, so the generator can skip the
+// (non-trivial) collection work otherwise.
+bool WantsDispatchTableLinkInfo();
+
 // Walks the class table and computes the link info for the current isolate.
 ClassTableLinkInfo* GetClassTableLinkInfo(Thread* thread);
 
