@@ -24,30 +24,43 @@
 
 namespace dart {
 
+// Descriptions are copied verbatim from their gen_snapshot's --help --verbose.
+// The CLI surface is part of what we are reproducing, so paraphrasing here
+// would be a diff against them for no benefit.
 DEFINE_FLAG(charp,
             print_class_table_link_info_to,
             nullptr,
-            "Write class table link info as a binary file");
+            "Print class table link information to the given file");
 DEFINE_FLAG(charp,
             print_class_table_link_debug_info_to,
             nullptr,
-            "Write class table link info as JSON, for debugging");
+            "Print class table link debug information to the given file");
 DEFINE_FLAG(charp,
             print_field_table_link_info_to,
             nullptr,
-            "Write field table link info as a binary file");
+            "Print field table link information to the given file");
 DEFINE_FLAG(charp,
             print_field_table_link_debug_info_to,
             nullptr,
-            "Write field table link info as JSON, for debugging");
+            "Print field table link debug information to the given file");
 DEFINE_FLAG(charp,
             print_dispatch_table_link_info_to,
             nullptr,
-            "Write dispatch table link info as a binary file");
+            "Print dispatch table link information to the given file");
 DEFINE_FLAG(charp,
             print_dispatch_table_link_debug_info_to,
             nullptr,
-            "Write dispatch table link info as JSON, for debugging");
+            "Print dispatch table link debug information to the given file");
+
+// Declared, never read -- and that is not an omission on our side. Their own
+// arm64 gen_snapshot never reads it either: the flag has zero code references
+// (verified two ways, see spikes/shorebird_linkinfo_oracle/scripts/xref.py),
+// which is why it stays silent on every build rather than only on a base build.
+// It exists so --help matches; there is no behaviour to reproduce.
+DEFINE_FLAG(charp,
+            print_dispatch_table_debug_info_to,
+            nullptr,
+            "Print layout of the dispatch table to a json file");
 
 namespace {
 
