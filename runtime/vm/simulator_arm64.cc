@@ -1756,7 +1756,8 @@ static double InvokeFloatLeafRuntime(SimulatorLeafFloatRuntimeCall target,
 // This avoids the stack-depth issue of a separate assembly shim by using
 // inline asm which doesn't allocate its own stack frame.
 // Sets x26=thr before calling, which is required by Dart functions.
-static NO_SANITIZE_UNDEFINED("function") int64_t InvokeWithTHR(
+NO_SANITIZE_UNDEFINED_FUNCTION
+static int64_t InvokeWithTHR(
     uword target, uword thr, uword pp,
     int64_t r0, int64_t r1, int64_t r2, int64_t r3,
     int64_t r4, int64_t r5, int64_t r6, int64_t r7) {
@@ -1840,7 +1841,8 @@ struct HostCallResult {
 // memory, but the caller clamps it so we never read past stack_base().
 static constexpr uword kHostCallStackWindow = 256;
 
-static NO_SANITIZE_UNDEFINED("function") HostCallResult
+NO_SANITIZE_UNDEFINED_FUNCTION
+static HostCallResult
 CallHostFunction(uword target, const int64_t* sim_stack, uword stack_window,
                  int64_t a0, int64_t a1, int64_t a2, int64_t a3,
                  int64_t a4, int64_t a5, int64_t a6, int64_t a7,
