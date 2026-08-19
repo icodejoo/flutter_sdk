@@ -35,7 +35,8 @@ namespace bin {
   /* The purpose of these flags is documented in */                            \
   /* pkg/dartdev/lib/src/commands/compilation_server.dart. */                  \
   V(resident_server_info_file, resident_server_info_file_path)                 \
-  V(resident_compiler_info_file, resident_compiler_info_file_path)
+  V(resident_compiler_info_file, resident_compiler_info_file_path)             \
+  V(shorebird_vmcode, shorebird_vmcode_path)
 
 // A list of options taking a list of string arguments (comma-separated or
 // specified multiple times). Organized as:

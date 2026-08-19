@@ -1397,3 +1397,4 @@ static_library("dart_embedder_runtime_jit") {
   output_name = "dart_embedder_runtime_jit"
   deps = [ ":dart_embedder_runtime_jit_set" ]
 }
+
