@@ -580,6 +580,10 @@ void Precompiler::DoCompileAll() {
       FinalizeDispatchTable();
       ReplaceFunctionStaticCallEntries();
 
+      // flutter_hot_patcher: capture the field link info while every Field is
+      // still reachable -- DropFields() below removes most of them.
+      PrintFieldTableLinkInfoIfRequested(T);
+
       {
         PRECOMPILER_TIMER_SCOPE(this, Drop);
 

@@ -4518,6 +4518,12 @@ class Field : public Object {
 
   bool is_static() const { return untag()->kind_bits_.Read<StaticBit>(); }
   bool is_instance() const { return !is_static(); }
+  // flutter_hot_patcher: Shorebird's FieldHasher::DuplicateAwareHash embeds the
+  // whole kind_bits_ word in the field link info, so it needs the raw value
+  // rather than individual bits.
+  uint32_t kind_bits() const {
+    return static_cast<uint32_t>(untag()->kind_bits_);
+  }
   bool is_final() const { return untag()->kind_bits_.Read<FinalBit>(); }
   bool is_const() const { return untag()->kind_bits_.Read<ConstBit>(); }
   bool is_late() const { return untag()->kind_bits_.Read<IsLateBit>(); }
