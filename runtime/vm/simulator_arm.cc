@@ -2704,7 +2704,7 @@ void Simulator::DecodeType7(Instr* instr) {
                     // Format(instr, "vcmps'cond 'sd, #0.0");
                     sm_val = 0.0f;
                   }
-                  if (isnan(sd_val) || isnan(sm_val)) {
+                  if (__builtin_isnan(sd_val) || __builtin_isnan(sm_val)) {
                     fp_c_flag_ = true;
                     fp_v_flag_ = true;
                   } else if (sd_val == sm_val) {
@@ -2725,7 +2725,7 @@ void Simulator::DecodeType7(Instr* instr) {
                     // Format(instr, "vcmpd'cond 'dd, #0.0");
                     dm_val = 0.0;
                   }
-                  if (isnan(dd_val) || isnan(dm_val)) {
+                  if (__builtin_isnan(dd_val) || __builtin_isnan(dm_val)) {
                     fp_c_flag_ = true;
                     fp_v_flag_ = true;
                   } else if (dd_val == dm_val) {
@@ -2832,7 +2832,7 @@ void Simulator::DecodeType7(Instr* instr) {
                     id_val = INT32_MIN;
                   } else if (dm_val >= static_cast<double>(INT32_MAX)) {
                     id_val = INT32_MAX;
-                  } else if (isnan(dm_val)) {
+                  } else if (__builtin_isnan(dm_val)) {
                     id_val = 0;
                   } else {
                     id_val = static_cast<int32_t>(dm_val);
@@ -2931,7 +2931,7 @@ static float vminf(float f1, float f2) {
   if (isnan(f2)) return f2;
   if (f1 == f2) {
     // take care of (-0.0) < 0.0, (they are equal according to minss)
-    return signbit(f1) ? f1 : f2;
+    return __builtin_signbit(f1) ? f1 : f2;
   }
   return f1 > f2 ? f2 : f1;
 }
@@ -2942,7 +2942,7 @@ static float vmaxf(float f1, float f2) {
   if (isnan(f2)) return f2;
   if (f1 == f2) {
     // take care of (-0.0) < 0.0, (they are equal according to minss)
-    return signbit(f1) ? f2 : f1;
+    return __builtin_signbit(f1) ? f2 : f1;
   }
   return f1 < f2 ? f2 : f1;
 }

@@ -7563,7 +7563,7 @@ ASSEMBLER_TEST_GENERATE(Vmaxs_zero, assembler) {
 ASSEMBLER_TEST_RUN(Vmaxs_zero, test) {
   typedef double (*DoubleReturn)() DART_UNUSED;
   double d = EXECUTE_TEST_CODE_DOUBLE(DoubleReturn, test->entry());
-  EXPECT_EQ(true, !signbit(d) && (d == 0.0));
+  EXPECT_EQ(true, !__builtin_signbit(d) && (d == 0.0));
   EXPECT_DISASSEMBLY(
       "veor v1, v1, v1\n"
       "vnegd v2, v1\n"
@@ -7641,7 +7641,7 @@ ASSEMBLER_TEST_GENERATE(Vmaxd_zero, assembler) {
 ASSEMBLER_TEST_RUN(Vmaxd_zero, test) {
   typedef double (*DoubleReturn)() DART_UNUSED;
   double d = EXECUTE_TEST_CODE_DOUBLE(DoubleReturn, test->entry());
-  EXPECT_EQ(true, !signbit(d) && (d == 0.0));
+  EXPECT_EQ(true, !__builtin_signbit(d) && (d == 0.0));
   EXPECT_DISASSEMBLY(
       "veor v1, v1, v1\n"
       "vnegd v2, v1\n"
@@ -7696,7 +7696,7 @@ ASSEMBLER_TEST_RUN(Vmins_zero, test) {
   typedef double (*DoubleReturn)() DART_UNUSED;
   double d = EXECUTE_TEST_CODE_DOUBLE(DoubleReturn, test->entry());
   fprintf(stderr, "d: %f\n", d);
-  EXPECT_EQ(true, signbit(d) && (d == 0.0));
+  EXPECT_EQ(true, __builtin_signbit(d) && (d == 0.0));
   EXPECT_DISASSEMBLY(
       "veor v1, v1, v1\n"
       "vnegd v2, v1\n"
@@ -7775,7 +7775,7 @@ ASSEMBLER_TEST_RUN(Vmind_zero, test) {
   typedef double (*DoubleReturn)() DART_UNUSED;
   double d = EXECUTE_TEST_CODE_DOUBLE(DoubleReturn, test->entry());
   fprintf(stderr, "d: %f\n", d);
-  EXPECT_EQ(true, signbit(d) && (d == 0.0));
+  EXPECT_EQ(true, __builtin_signbit(d) && (d == 0.0));
   EXPECT_DISASSEMBLY(
       "veor v1, v1, v1\n"
       "vnegd v2, v1\n"
@@ -7901,11 +7901,11 @@ ASSEMBLER_TEST_RUN(Vsqrtd, test) {
 // This is the same function as in the Simulator.
 static float arm_recip_estimate(float a) {
   // From the ARM Architecture Reference Manual A2-85.
-  if (isinf(a) || (fabs(a) >= exp2f(126)))
+  if (__builtin_isinf(a) || (fabs(a) >= exp2f(126)))
     return 0.0;
   else if (a == 0.0)
     return kPosInfinity;
-  else if (isnan(a))
+  else if (__builtin_isnan(a))
     return a;
 
   uint32_t a_bits = bit_cast<uint32_t, float>(a);
@@ -8051,11 +8051,11 @@ ASSEMBLER_TEST_RUN(VRecps, test) {
 
 static float arm_reciprocal_sqrt_estimate(float a) {
   // From the ARM Architecture Reference Manual A2-87.
-  if (isinf(a) || (fabs(a) >= exp2f(126)))
+  if (__builtin_isinf(a) || (fabs(a) >= exp2f(126)))
     return 0.0;
   else if (a == 0.0)
     return kPosInfinity;
-  else if (isnan(a))
+  else if (__builtin_isnan(a))
     return a;
 
   uint32_t a_bits = bit_cast<uint32_t, float>(a);

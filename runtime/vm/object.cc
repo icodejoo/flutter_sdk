@@ -24110,10 +24110,10 @@ StringPtr Number::ToString(Heap::Space space) const {
 }
 
 const char* Double::ToCString() const {
-  if (isnan(value())) {
+  if (__builtin_isnan(value())) {
     return "NaN";
   }
-  if (isinf(value())) {
+  if (__builtin_isinf(value())) {
     return value() < 0 ? "-Infinity" : "Infinity";
   }
   const int kBufferSize = 128;

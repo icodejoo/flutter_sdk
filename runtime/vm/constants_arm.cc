@@ -62,11 +62,11 @@ const SRegister CallingConventions::FpuSArgumentRegisters[] = {
 
 float ReciprocalEstimate(float a) {
   // From the ARM Architecture Reference Manual A2-85.
-  if (isinf(a) || (fabs(a) >= exp2f(126)))
+  if (__builtin_isinf(a) || (fabs(a) >= exp2f(126)))
     return a >= 0.0f ? 0.0f : -0.0f;
   else if (a == 0.0f)
     return 1.0f / a;
-  else if (isnan(a))
+  else if (__builtin_isnan(a))
     return a;
 
   uint32_t a_bits = bit_cast<uint32_t, float>(a);
@@ -98,7 +98,7 @@ float ReciprocalEstimate(float a) {
 
 float ReciprocalStep(float op1, float op2) {
   float p;
-  if ((isinf(op1) && op2 == 0.0f) || (op1 == 0.0f && isinf(op2))) {
+  if ((__builtin_isinf(op1) && op2 == 0.0f) || (op1 == 0.0f && __builtin_isinf(op2))) {
     p = 0.0f;
   } else {
     p = op1 * op2;
@@ -110,11 +110,11 @@ float ReciprocalSqrtEstimate(float a) {
   // From the ARM Architecture Reference Manual A2-87.
   if (a < 0.0f)
     return NAN;
-  else if (isinf(a) || (fabs(a) >= exp2f(126)))
+  else if (__builtin_isinf(a) || (fabs(a) >= exp2f(126)))
     return 0.0f;
   else if (a == 0.0)
     return 1.0f / a;
-  else if (isnan(a))
+  else if (__builtin_isnan(a))
     return a;
 
   uint32_t a_bits = bit_cast<uint32_t, float>(a);
@@ -164,7 +164,7 @@ float ReciprocalSqrtEstimate(float a) {
 
 float ReciprocalSqrtStep(float op1, float op2) {
   float p;
-  if ((isinf(op1) && op2 == 0.0f) || (op1 == 0.0f && isinf(op2))) {
+  if ((__builtin_isinf(op1) && op2 == 0.0f) || (op1 == 0.0f && __builtin_isinf(op2))) {
     p = 0.0f;
   } else {
     p = op1 * op2;

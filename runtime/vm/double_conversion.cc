@@ -168,7 +168,7 @@ bool CStringToDouble(const char* str, intptr_t length, double* result) {
 }
 
 IntegerPtr DoubleToInteger(Zone* zone, double val) {
-  if (isinf(val) || isnan(val)) {
+  if (__builtin_isinf(val) || __builtin_isnan(val)) {
     const Array& args = Array::Handle(zone, Array::New(1));
     args.SetAt(0, String::Handle(zone, String::New("Infinity or NaN toInt")));
     Exceptions::ThrowByType(Exceptions::kUnsupported, args);
