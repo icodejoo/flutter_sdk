@@ -142,6 +142,13 @@ class SelectorRow {
 
 class RowFitter {
  public:
+  // Selector offsets are only ever handed out on this grid. Upstream packs
+  // rows as tightly as the free list allows, which makes an offset a function
+  // of every other row in the program: adding one selector shifts the rest.
+  // A patch build has to agree with its base build on where each selector
+  // lives, so density is traded for stability. Costs a larger table.
+  static constexpr int32_t kOffsetAlignment = 256;
+
   RowFitter() : first_slot_index_(0) { free_slots_.Add(Interval(0, INT_MAX)); }
 
   // Try to fit a row at the specified offset and return whether it was
@@ -274,9 +281,11 @@ void RowFitter::FitAndAllocate(SelectorRow* row,
 
   int32_t next_offset;
 
-  int32_t offset = min_offset;
+  int32_t offset = Utils::RoundUp(min_offset, kOffsetAlignment);
   while (offset <= max_offset && !TryFit(row, offset, &next_offset)) {
-    offset = next_offset;
+    // next_offset is strictly greater than offset, so rounding it up keeps the
+    // scan monotonic and the loop terminating.
+    offset = Utils::RoundUp(next_offset, kOffsetAlignment);
   }
   if (offset <= max_offset) {
     row->AllocateAt(offset);
