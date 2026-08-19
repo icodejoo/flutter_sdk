@@ -13,6 +13,7 @@
 #include "vm/closure_functions_cache.h"
 #include "vm/code_patcher.h"
 #include "vm/compiler/aot/aot_call_specializer.h"
+#include "vm/shorebird/link_info.h"
 #include "vm/compiler/aot/precompiler_tracer.h"
 #include "vm/compiler/assembler/assembler.h"
 #include "vm/compiler/assembler/disassembler.h"
@@ -684,6 +685,10 @@ void Precompiler::DoCompileAll() {
     THR_Print(" %" Pd " constants arrays entries.\n",
               dropped_constants_arrays_entries_count_);
   }
+
+  // flutter_hot_patcher: the class table is final at this point, so this is
+  // where the base snapshot's link info is captured.
+  PrintClassTableLinkInfoIfRequested(T);
 }
 
 void Precompiler::PrecompileConstructors() {

@@ -293,6 +293,14 @@ vm_sources = [
   "simulator_arm64.cc",
   "simulator_arm64.h",
   "shorebird_sim_to_cpu_arm64.S",
+  # flutter_hot_patcher A2/C1: simulator bridge (production, not test-only)
+  "sim_bridge_arm64.S",
+  "sim_transition.cc",
+  "sim_transition.h",
+  "sim_bridge.cc",
+  "sim_bridge.h",
+  "shorebird/link_info.cc",
+  "shorebird/link_info.h",
   "simulator_memory.h",
   "simulator_riscv.cc",
   "simulator_riscv.h",
@@ -380,13 +388,7 @@ vm_sources = [
 
 vm_sources_tests = [
   "allocation_test.cc",
-  # flutter_hot_patcher A2
-  "sim_bridge_arm64.S",
-  "sim_transition.cc",
-  "sim_transition.h",
   "sim_transition_test.cc",
-  "sim_bridge.cc",
-  "sim_bridge.h",
   "shorebird_cpu_to_sim_test.cc",
   "shorebird_sim_to_cpu_test.cc",
   # flutter_hot_patcher B2
