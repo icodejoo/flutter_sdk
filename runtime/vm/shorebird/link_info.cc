@@ -266,9 +266,21 @@ FieldTableLinkInfo* GetFieldTableLinkInfo(Thread* thread) {
 
     std::string hash = qualified;
     hash += ' ';
-    hash += std::to_string(field.kind_bits());
-    hash += ' ';
-    hash += std::to_string(occurrence);
+    // Shorebird masks out NoSanitizeThreadBit (16) and
+    // HasDeeplyImmutableTypeBit (17): they describe the thread/memory model, not
+    // field identity, so leaving them in would make the link info depend on
+    // properties irrelevant to matching. Verified against their output -- those
+    // two bits never appear in it, and masking them reconciles all 11
+    // previously differing entries.
+    constexpr uint32_t kUnstableKindBits = (1u << 16) | (1u << 17);
+    hash += std::to_string(field.kind_bits() & ~kUnstableKindBits);
+    // Duplicates are marked by REPEATING " 1", not by an incrementing counter:
+    // ClassID's 93 field names each appear twice, emitted as "... 3 1" and
+    // "... 3 1 1". The first " 1" is therefore always present, and each further
+    // occurrence appends another one.
+    for (intptr_t n = 0; n < occurrence; n++) {
+      hash += " 1";
+    }
 
     const intptr_t id = field.field_id();
     max_field_id = Utils::Maximum(max_field_id, id);
