@@ -34,7 +34,8 @@ namespace bin {
   /* The purpose of these flags is documented in */                            \
   /* pkg/dartdev/lib/src/commands/compilation_server.dart. */                  \
   V(resident_server_info_file, resident_server_info_file_path)                 \
-  V(resident_compiler_info_file, resident_compiler_info_file_path)
+  V(resident_compiler_info_file, resident_compiler_info_file_path)             \
+  V(shorebird_vmcode, shorebird_vmcode_path)
 
 // As STRING_OPTIONS_LIST but for boolean valued options. The default value is
 // always false, and the presence of the flag switches the value to true.

@@ -24,7 +24,8 @@ namespace bin {
 
 #define BOOL_OPTIONS_LIST(V)                                                   \
   V(help, help)                                                                \
-  V(sdk_version, sdk_version)
+  V(sdk_version, sdk_version)                                                  \
+  V(shorebird, shorebird_mode)
 
 #define STRING_OPTION_DEFINITION(flag, variable)                               \
   static const char* variable = nullptr;                                       \
@@ -222,7 +223,11 @@ int RunAnalyzer(int argc, char** argv) {
   intptr_t out_len = 0;
 
   Dart_EnterScope();
-  Dart_DumpSnapshotInformationAsJson(info, &out, &out_len);
+  if (shorebird_mode) {
+    Dart_DumpSnapshotInformationShorebirdAsJson(info, &out, &out_len);
+  } else {
+    Dart_DumpSnapshotInformationAsJson(info, &out, &out_len);
+  }
   WriteFile(out_path, out, out_len);
 
   // Since ownership of the JSON buffer is ours, free before we exit.

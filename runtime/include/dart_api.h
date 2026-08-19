@@ -4335,4 +4335,16 @@ typedef char* (*Dart_DwarfStackTraceFootnoteCallback)(void* addresses[],
 DART_EXPORT void Dart_SetDwarfStackTraceFootnoteCallback(
     Dart_DwarfStackTraceFootnoteCallback callback);
 
+/**
+ * flutter_hot_patcher B4: Load a Shorebird-format vmcode patch.
+ * 
+ * Parses the .vmcode header (link table) and configures the Dart VM's
+ * Simulator with SimulatorToCPU entries for each linked function.
+ * Must be called BEFORE Dart_CreateIsolateGroup.
+ *
+ * Returns true on success, false on failure.
+ */
+DART_EXPORT bool Dart_ShorebirdLoadVmcode(const char* vmcode_path);
+
+
 #endif /* INCLUDE_DART_API_H_ */ /* NOLINT */
