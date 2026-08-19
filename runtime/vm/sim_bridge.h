@@ -6,7 +6,7 @@
 // BLR to a function that linked back to the base snapshot escapes into real
 // native code. The reverse is missing, and without it the only way to reach
 // simulated code is to start the whole isolate in the Simulator -- which is why
-// A1 force-enables USING_SIMULATOR unconditionally, and why unpatched code pays
+// A1 force-enables DART_INCLUDE_SIMULATOR unconditionally, and why unpatched code pays
 // interpretation cost it should not.
 //
 // This class supplies the missing direction. Given a target address inside a

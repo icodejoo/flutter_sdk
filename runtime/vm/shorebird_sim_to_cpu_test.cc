@@ -3,7 +3,7 @@
 // Tests that Simulator BLR to a linked address calls native code and returns the right value.
 
 #include "vm/globals.h"
-#if defined(TARGET_ARCH_ARM64) && defined(USING_SIMULATOR)
+#if defined(TARGET_ARCH_ARM64) && defined(DART_INCLUDE_SIMULATOR)
 
 #include "vm/simulator.h"
 #include "vm/unit_test.h"
@@ -61,4 +61,4 @@ ISOLATE_UNIT_TEST_CASE(ShorebirdSimToCpu_BasicCall) {
 }
 
 }  // namespace dart
-#endif  // TARGET_ARCH_ARM64 && USING_SIMULATOR
+#endif  // TARGET_ARCH_ARM64 && DART_INCLUDE_SIMULATOR
