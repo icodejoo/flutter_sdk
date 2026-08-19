@@ -19,6 +19,7 @@
 #include "vm/constants.h"
 #include "vm/random.h"
 #include "vm/simulator_memory.h"
+#include <unordered_map>
 
 namespace dart {
 
@@ -90,6 +91,39 @@ class Simulator {
   // Call on program start.
   static void Init();
 
+  // flutter_hot_patcher A2: Shorebird-equivalent Simulator↔CPU link table.
+  // Populated at patch load time from the .vmcode header.
+  // Key: sim_offset (patch instruction offset), Value: cpu_offset (base instruction offset).
+  // Set min instruction count before SimulatorToCPU fires.
+  // Default: 0 (fires immediately, for unit tests).
+  // Set to 50_000_000 when using --shorebird-vmcode to skip VM startup.
+  void SetSimToCpuStartupThreshold(uint64_t t) { shorebird_startup_threshold_ = t; }
+  void SetSimToCpuEnabled(bool enabled) {
+    shorebird_startup_threshold_ = enabled ? 0ULL : ~0ULL;
+  }
+
+  // B4: Pre-populate link table from vmcode file BEFORE isolate creation.
+  // Entries are stored globally and applied when Simulator::Current() is first called.
+  static void SetPendingVmcodeFile(const char* path);
+  // flutter_hot_patcher OTA: store original BASE instructions address for cpu_off resolution
+  static void SetOriginalBaseInstructions(uword base_ptr);
+  static void ApplyPendingVmcodeIfNeeded(Simulator* sim,
+                                          uword base_instr_base);
+
+  void SetLinkedFunction(uword sim_offset, uword cpu_offset) {
+    if (cpu_offset == 0) {
+      shorebird_link_table_.erase(sim_offset);
+    } else {
+      shorebird_link_table_[sim_offset] = cpu_offset;
+    }
+  }
+  void SetBaseInstructionsBase(uword base) {
+    shorebird_base_instructions_base_ = base;
+  }
+  bool IsLinkedFunction(uword sim_offset) const {
+    return shorebird_link_table_.count(sim_offset) > 0;
+  }
+
   // Dart generally calls into generated code with 4 parameters. This is a
   // convenience function, which sets up the simulator state and grabs the
   // result on return. The return value is R0. The parameters are placed in
@@ -152,6 +186,16 @@ class Simulator {
   Random random_;
   SimulatorSetjmpBuffer* last_setjmp_buffer_;
   SimulatorMemory memory_;
+
+  // flutter_hot_patcher A2: link table for Simulator↔CPU transitions
+  std::unordered_map<uword, uword> shorebird_link_table_;
+  uword shorebird_base_instructions_base_ = 0;
+  uint64_t shorebird_startup_threshold_ = ~0ULL;  // disabled until set; 0 = always fire
+
+  // B4: Pending vmcode file path (set before isolate creation)
+  static const char* s_pending_vmcode_path_;
+  static bool s_pending_vmcode_applied_;
+  static uword s_base_instructions_ptr_;  // flutter_hot_patcher OTA
 
   // Registered breakpoints.
   Instr* break_pc_;
