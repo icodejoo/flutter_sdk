@@ -165,37 +165,55 @@ class ShorebirdLinker {
 //
 // Objects are allocated with plain `new` (heap, not Zone) so they can be created
 // before an isolate exists, matching the _main call-site pattern in their
-// binary. ClassTableLinkInfo and friends derive from ZoneObject, whose
-// destructor is virtual, so unique_ptr's default deleter is correct here.
+// binary. These types deliberately do NOT derive from ZoneObject -- see the note
+// in link_info.h -- which is exactly what makes unique_ptr's default deleter
+// correct here.
 //
 // Because the overloads are both on pointer types, calling these with a bare
 // `nullptr` is ambiguous; callers passing a null path must cast explicitly.
+//
+// THE `ok` OUT-PARAMETER MATTERS. On failure these return an *empty* object
+// rather than null, so a caller that only checks the pointer cannot distinguish
+// a correct parse of an empty table from a missing file, an unreadable file, or
+// malformed data. Anything driven by a user-supplied path -- i.e. the
+// gen_snapshot options -- must pass `ok` and treat false as fatal; otherwise a
+// mistyped filename silently yields an empty link table and the compile still
+// reports success. Pass nullptr only where a silent empty result is genuinely
+// acceptable.
+//
+// Malformed input is rejected rather than trusted: ReadStream's bounds checks
+// are ASSERTs that compile out in Release and Product, so every decoded count
+// and string length is validated against the bytes actually remaining before
+// any allocation or loop runs. See linker.cc.
 
 // count:u, { id:u, name:str, hash:str } * count, num_cids:u
-std::unique_ptr<ClassTableLinkInfo> ReadClassTableLinkInfo(ReadStream* stream);
+std::unique_ptr<ClassTableLinkInfo> ReadClassTableLinkInfo(ReadStream* stream,
+                                                           bool* ok = nullptr);
 
-// Reads the file produced by --print_class_table_link_info_to.
-// Returns an empty object (count=0, num_cids=0) on a null path, an unreadable
-// file, or an empty file. Never returns null, so callers need no null check
-// before handing the result to Initialize*.
-std::unique_ptr<ClassTableLinkInfo> ReadClassTableLinkInfo(const char* path);
+// Reads the file produced by --print_class_table_link_info_to. Returns an empty
+// object and sets *ok=false on a null path, an unreadable or empty file, or
+// malformed content. Never returns null.
+std::unique_ptr<ClassTableLinkInfo> ReadClassTableLinkInfo(const char* path,
+                                                           bool* ok = nullptr);
 
 // count:u, { id:u, name:str, hash:str } * count, max_field_id:u
-std::unique_ptr<FieldTableLinkInfo> ReadFieldTableLinkInfo(ReadStream* stream);
+std::unique_ptr<FieldTableLinkInfo> ReadFieldTableLinkInfo(ReadStream* stream,
+                                                           bool* ok = nullptr);
 
 // Reads the file produced by --print_field_table_link_info_to.
-// Returns an empty object (count=0, max_field_id=0) on error, never null.
-std::unique_ptr<FieldTableLinkInfo> ReadFieldTableLinkInfo(const char* path);
+std::unique_ptr<FieldTableLinkInfo> ReadFieldTableLinkInfo(const char* path,
+                                                           bool* ok = nullptr);
 
 // count:u, { offset:u, hash:str, nranges:u, (lo:u, hi:u)*nranges } * count
 // No trailing scalar -- the end of the entry loop is the end of the data.
 std::unique_ptr<DispatchTableLinkInfo> ReadDispatchTableLinkInfo(
-    ReadStream* stream);
+    ReadStream* stream,
+    bool* ok = nullptr);
 
 // Reads the file produced by --print_dispatch_table_link_info_to.
-// Returns an empty object (count=0) on error, never null.
 std::unique_ptr<DispatchTableLinkInfo> ReadDispatchTableLinkInfo(
-    const char* path);
+    const char* path,
+    bool* ok = nullptr);
 
 }  // namespace dart
 
