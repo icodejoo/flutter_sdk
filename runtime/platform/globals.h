@@ -441,8 +441,10 @@ struct simd128_value_t {
 //     DART_INCLUDE_SIMULATOR -- so A1's edit to this file is obsolete.
 //   * dart:ffi under the Simulator is upstream's SIMULATOR_FFI, set by
 //     runtime/BUILD.gn whenever dart_force_simulator && arch == arm64. It covers
-//     il_arm64.cc, stub_code_compiler_arm64.cc and ffi_callback_metadata.cc,
-//     none of which our SIMULATOR_HOST_ARCH_MATCH ever touched.
+//     il_arm64.cc, stub_code_compiler_arm64.cc and ffi_callback_metadata.cc.
+//     Our own host-code escape in simulator_arm64.cc was retired with it: all
+//     seven Dart_SetFfiNativeResolver / DartAPI_*NativeFieldAccess tests pass
+//     on upstream's mechanism alone.
 #if defined(DART_INCLUDE_SIMULATOR) && !defined(SIMULATOR_AVAILABLE)
 #define SIMULATOR_AVAILABLE 1
 #endif
