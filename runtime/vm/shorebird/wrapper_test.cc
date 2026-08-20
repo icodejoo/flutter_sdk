@@ -62,5 +62,66 @@ VM_UNIT_TEST_CASE(WrapperLayout_StructMatchesTheirDwarfSize) {
   EXPECT_EQ(static_cast<size_t>(0x40), offsetof(Layout, get_stub_code_range));
 }
 
+// The metadata half sits exactly one rx_mapping_size above the wrapper half,
+// so a wrapper and its metadata are the same index in two parallel arrays.
+VM_UNIT_TEST_CASE(WrapperAllocator_MetadataIsOneMappingAbove) {
+  const Layout l = Layout::fromTemplate<WrapperLayout<CPUToSimConfig>>();
+  WrapperAllocator allocator(l);
+
+  const uword page = static_cast<uword>(0x100000000);
+  const uword first = page + l.shared_body_size;
+
+  EXPECT_EQ(page + l.rx_mapping_size, allocator.MetadataForWrapper(page, first));
+  EXPECT_EQ(first, allocator.WrapperOfMetadata(page, page + l.rx_mapping_size));
+}
+
+VM_UNIT_TEST_CASE(WrapperAllocator_MetadataOffsetTracksWrapperIndex) {
+  const Layout l = Layout::fromTemplate<WrapperLayout<CPUToSimConfig>>();
+  WrapperAllocator allocator(l);
+
+  const uword page = static_cast<uword>(0x100000000);
+  // Wrapper i lives at shared_body_size + i * landing_pad_size.
+  for (intptr_t i : {static_cast<intptr_t>(0), static_cast<intptr_t>(1),
+                     static_cast<intptr_t>(2013)}) {
+    const uword wrapper = page + l.shared_body_size + i * l.landing_pad_size;
+    EXPECT_EQ(i * l.metadata_size, allocator.MetadataOffset(page, wrapper));
+    EXPECT_EQ(page + l.rx_mapping_size + i * l.metadata_size,
+              allocator.MetadataForWrapper(page, wrapper));
+  }
+}
+
+// Round-tripping every wrapper index is what proves the two directions of the
+// mapping are actually inverse, not merely consistent at index 0.
+VM_UNIT_TEST_CASE(WrapperAllocator_WrapperMetadataRoundTrips) {
+  for (const Layout& l : {Layout::fromTemplate<WrapperLayout<CPUToSimConfig>>(),
+                          Layout::fromTemplate<WrapperLayout<SimToCPUConfig>>()}) {
+    WrapperAllocator allocator(l);
+    const uword page = static_cast<uword>(0x200000000);
+    for (intptr_t i = 0; i < l.num_wrappers_per_page; i++) {
+      const uword wrapper = page + l.shared_body_size + i * l.landing_pad_size;
+      const uword metadata = allocator.MetadataForWrapper(page, wrapper);
+      EXPECT_EQ(wrapper, allocator.WrapperOfMetadata(page, metadata));
+    }
+  }
+}
+
+VM_UNIT_TEST_CASE(WrapperAllocator_ContainsEntryPointBoundaries) {
+  const Layout l = Layout::fromTemplate<WrapperLayout<CPUToSimConfig>>();
+  WrapperAllocator allocator(l);
+  const uword page = static_cast<uword>(0x300000000);
+
+  const uword first = page + l.shared_body_size;
+  const uword last = first + (l.num_wrappers_per_page - 1) * l.landing_pad_size;
+
+  EXPECT(allocator.ContainsEntryPoint(page, first));
+  EXPECT(allocator.ContainsEntryPoint(page, last));
+  // The shared body is not a wrapper entry point.
+  EXPECT(!allocator.ContainsEntryPoint(page, page));
+  // One landing pad past the last is off the end.
+  EXPECT(!allocator.ContainsEntryPoint(page, last + l.landing_pad_size));
+  // A misaligned address inside the range is not an entry point either.
+  EXPECT(!allocator.ContainsEntryPoint(page, first + 1));
+}
+
 }  // namespace shorebird
 }  // namespace dart
