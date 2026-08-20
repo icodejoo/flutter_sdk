@@ -8,6 +8,7 @@
 #include <functional>
 
 #include "platform/globals.h"
+#include "vm/growable_array.h"
 
 namespace dart {
 namespace shorebird {
@@ -96,6 +97,36 @@ struct SimToCPUConfig : public WrapperConfigBase {
 // theirs, not ours.
 template <typename Config>
 struct WrapperLayout : public Config {};
+
+// Hands out fixed-size landing pads from COW-remapped pages. Field order,
+// offsets and the 0x98 total size mirror their DWARF.
+class WrapperAllocator {
+ public:
+  explicit WrapperAllocator(const Layout& layout);
+  ~WrapperAllocator();
+
+  // Byte offset of a wrapper's metadata within the RW half of its page.
+  intptr_t MetadataOffset(uword page, uword wrapper) const;
+
+  // Address of the metadata belonging to a wrapper, and the inverse.
+  uword MetadataForWrapper(uword page, uword wrapper) const;
+  uword WrapperOfMetadata(uword page, uword metadata) const;
+
+  // Whether an address is a wrapper entry point on the given page: inside the
+  // landing-pad array, and correctly aligned to a pad boundary.
+  bool ContainsEntryPoint(uword page, uword entry_point) const;
+
+  const Layout& layout() const { return layout_; }
+
+ private:
+  uword stub_page_ = 0;                            // 0x00
+  MallocGrowableArray<uword> wrapper_pages_;       // 0x08
+  intptr_t offset_of_first_wrapper_in_page_ = 0;   // 0x28
+  intptr_t wrappers_left_in_current_page_ = 0;     // 0x30
+  Layout layout_;                                  // 0x38
+
+  DISALLOW_COPY_AND_ASSIGN(WrapperAllocator);
+};
 
 }  // namespace shorebird
 }  // namespace dart

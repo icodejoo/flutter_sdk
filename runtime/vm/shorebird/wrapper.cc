@@ -18,5 +18,43 @@ CodeRange SimToCPUConfig::GetStubCodeRange() {
   return CodeRange();
 }
 
+WrapperAllocator::WrapperAllocator(const Layout& layout)
+    : offset_of_first_wrapper_in_page_(layout.shared_body_size),
+      wrappers_left_in_current_page_(0),
+      layout_(layout) {}
+
+WrapperAllocator::~WrapperAllocator() {}
+
+intptr_t WrapperAllocator::MetadataOffset(uword page, uword wrapper) const {
+  const intptr_t index = static_cast<intptr_t>(
+      (wrapper - page - offset_of_first_wrapper_in_page_) /
+      layout_.landing_pad_size);
+  return index * layout_.metadata_size;
+}
+
+uword WrapperAllocator::MetadataForWrapper(uword page, uword wrapper) const {
+  return page + layout_.rx_mapping_size + MetadataOffset(page, wrapper);
+}
+
+uword WrapperAllocator::WrapperOfMetadata(uword page, uword metadata) const {
+  const intptr_t index = static_cast<intptr_t>(
+      (metadata - page - layout_.rx_mapping_size) / layout_.metadata_size);
+  return page + offset_of_first_wrapper_in_page_ +
+         index * layout_.landing_pad_size;
+}
+
+bool WrapperAllocator::ContainsEntryPoint(uword page, uword entry_point) const {
+  const uword first = page + offset_of_first_wrapper_in_page_;
+  if (entry_point < first) {
+    return false;
+  }
+  const uword delta = entry_point - first;
+  if ((delta % layout_.landing_pad_size) != 0) {
+    return false;
+  }
+  return (delta / layout_.landing_pad_size) <
+         static_cast<uword>(layout_.num_wrappers_per_page);
+}
+
 }  // namespace shorebird
 }  // namespace dart
