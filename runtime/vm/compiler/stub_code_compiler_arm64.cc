@@ -771,16 +771,23 @@ static void GenerateShorebirdWrapperPads(
     const dart::shorebird::WrapperAllocator::Layout& layout) {
   Label body;
 
-  // R9 is volatile and not used for passing any arguments.
-  COMPILE_ASSERT(!IsCalleeSavedRegister(R9) && !IsArgumentRegister(R9));
+  // IP0 (TMP / R16) is used here because that is what Shorebird uses: the
+  // emitted pad word is 0x10000010, which decodes to `adr x16, #0` (x16 ==
+  // IP0), verified by assembling `adr x16, .` with clang and comparing the
+  // encoding. This diverges from upstream's GenerateFfiCallbackTrampolineStub,
+  // which uses R9 -- do not "fix" it back to R9.
+  // IP0 is the assembler scratch register (TMP); it is volatile and is neither
+  // a callee-saved nor an argument register.
+  COMPILE_ASSERT(!IsCalleeSavedRegister(IP0) && !IsArgumentRegister(IP0));
 
   const intptr_t num_pads = layout.num_wrappers_per_page;
   const intptr_t pad_size = layout.landing_pad_size;
 
   for (intptr_t i = 0; i < num_pads; ++i) {
-    // The wrapper table is keyed by the landing pad entry point. Capture the
-    // current PC into R9, then jump to the shared body.
-    __ adr(R9, Immediate(0));
+    // Each pad captures its own entry-point PC into IP0 so the shared body can
+    // identify which wrapper was entered. IP0 is Shorebird's choice (encoding
+    // 0x10000010 = `adr x16, #0`); the shared body reads it from there.
+    __ adr(IP0, Immediate(0));
     __ b(&body);
   }
 
@@ -800,7 +807,7 @@ static void GenerateShorebirdWrapperPads(
   __ Breakpoint();
 }
 
-void StubCodeCompiler::GenerateShorebirdCpuToSimWrapperStub() {
+void StubCodeCompiler::GenerateTransitionDartToSimulatorIfNeededStub() {
   using dart::shorebird::CPUToSimConfig;
   using dart::shorebird::WrapperAllocator;
   using dart::shorebird::WrapperLayout;
@@ -809,7 +816,7 @@ void StubCodeCompiler::GenerateShorebirdCpuToSimWrapperStub() {
   GenerateShorebirdWrapperPads(assembler, layout);
 }
 
-void StubCodeCompiler::GenerateShorebirdSimToCpuWrapperStub() {
+void StubCodeCompiler::GenerateTransitionDartToCpuIfNeededStub() {
   using dart::shorebird::SimToCPUConfig;
   using dart::shorebird::WrapperAllocator;
   using dart::shorebird::WrapperLayout;

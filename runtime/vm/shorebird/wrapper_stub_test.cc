@@ -13,10 +13,10 @@ namespace shorebird {
 // Stubs are generated at VM startup, so this needs an isolate -- VM_UNIT_TEST_CASE
 // runs without one and StubCode would not be initialized.
 ISOLATE_UNIT_TEST_CASE(StubCode_ShorebirdWrappersExist) {
-  EXPECT(!StubCode::ShorebirdCpuToSimWrapper().IsNull());
-  EXPECT(!StubCode::ShorebirdSimToCpuWrapper().IsNull());
-  EXPECT(StubCode::ShorebirdCpuToSimWrapper().Size() > 0);
-  EXPECT(StubCode::ShorebirdSimToCpuWrapper().Size() > 0);
+  EXPECT(!StubCode::TransitionDartToSimulatorIfNeeded().IsNull());
+  EXPECT(!StubCode::TransitionDartToCpuIfNeeded().IsNull());
+  EXPECT(StubCode::TransitionDartToSimulatorIfNeeded().Size() > 0);
+  EXPECT(StubCode::TransitionDartToCpuIfNeeded().Size() > 0);
 }
 
 // Size of the placeholder shared body: one Breakpoint instruction. The real bodies
@@ -37,7 +37,7 @@ ISOLATE_UNIT_TEST_CASE(StubCode_ShorebirdWrapperPadArraysAreExact) {
             cpu_to_sim.num_wrappers_per_page * cpu_to_sim.landing_pad_size);
   EXPECT_EQ(cpu_to_sim.num_wrappers_per_page * cpu_to_sim.landing_pad_size +
                 kPlaceholderBodySize,
-            static_cast<intptr_t>(StubCode::ShorebirdCpuToSimWrapper().Size()));
+            static_cast<intptr_t>(StubCode::TransitionDartToSimulatorIfNeeded().Size()));
 
   const Layout sim_to_cpu = Layout::fromTemplate<WrapperLayout<SimToCPUConfig>>();
   EXPECT_EQ(static_cast<intptr_t>(2044), sim_to_cpu.num_wrappers_per_page);
@@ -45,7 +45,7 @@ ISOLATE_UNIT_TEST_CASE(StubCode_ShorebirdWrapperPadArraysAreExact) {
             sim_to_cpu.num_wrappers_per_page * sim_to_cpu.landing_pad_size);
   EXPECT_EQ(sim_to_cpu.num_wrappers_per_page * sim_to_cpu.landing_pad_size +
                 kPlaceholderBodySize,
-            static_cast<intptr_t>(StubCode::ShorebirdSimToCpuWrapper().Size()));
+            static_cast<intptr_t>(StubCode::TransitionDartToCpuIfNeeded().Size()));
 }
 
 }  // namespace shorebird
