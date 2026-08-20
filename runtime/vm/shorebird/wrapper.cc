@@ -4,6 +4,8 @@
 
 #include "vm/shorebird/wrapper.h"
 
+#include "vm/stub_code.h"
+
 namespace dart {
 namespace shorebird {
 
@@ -16,17 +18,48 @@ namespace shorebird {
 static_assert(sizeof(WrapperAllocator) == 0x98,
               "WrapperAllocator must match Shorebird's 0x98 layout");
 
-// The real implementations resolve the generated stub's address range. The
-// stubs do not exist until the stub-generator work, so these report an empty
-// range, which EnsureStubPage treats as "no page yet".
+// CPU->Sim stub body (272 B) is not yet transcribed from Shorebird's binary.
+// Stays empty until that work lands; the stub generator emits a breakpoint
+// placeholder, and nothing should call into it before it is real.
 void CPUToSimConfig::GetStubCodeRange(uword& code_start, uword& code_end) {
   code_start = 0;
   code_end = 0;
 }
 
-void SimToCPUConfig::GetStubCodeRange(uword& code_start, uword& code_end) {
-  code_start = 0;
-  code_end = 0;
+// Sim->CPU stub body (28 B) is a breakpoint placeholder for now -- the real
+// body lands in a later commit. Reporting the real range here is still correct:
+// it makes EnsureStubPage map the page and lets AllocateMetadata hand out pads,
+// and it is the live reference that prevents the linker from dead-stripping
+// wrapper.cc out of gen_snapshot. Callers must not actually *enter* a pad until
+// the real body replaces the breakpoint.
+//
+// Sim->CPU stub body (28 B) is a breakpoint placeholder for now -- the real
+// body lands in a later commit. Reporting the real range here is still correct:
+// it makes EnsureStubPage map the page and lets AllocateMetadata hand out pads,
+// and it is the live reference that prevents the linker from dead-stripping
+// wrapper.cc out of gen_snapshot. Callers must not actually *enter* a pad until
+// the real body replaces the breakpoint.
+//
+// DART_NOINLINE is deliberate: without it the compiler inlines this into
+// InitSimToCpuWrapperPage (same TU), erasing the inter-section call that the
+// linker needs to keep every symbol in wrapper.cc alive under -dead_strip.
+DART_NOINLINE void SimToCPUConfig::GetStubCodeRange(uword& code_start,
+                                                    uword& code_end) {
+  if (!StubCode::HasBeenInitialized()) {
+    // Consulted before StubCode::Init() -- politely report "no stub yet"
+    // rather than crashing on an uninitialized Code handle.
+    code_start = 0;
+    code_end = 0;
+    return;
+  }
+  const Code& stub = StubCode::TransitionDartToCpuIfNeeded();
+  if (stub.IsNull()) {
+    code_start = 0;
+    code_end = 0;
+    return;
+  }
+  code_start = stub.EntryPoint();
+  code_end = code_start + static_cast<uword>(stub.Size());
 }
 
 uword WrapperAllocator::Layout::CodeSize() const {
@@ -185,6 +218,20 @@ void* WrapperAllocator::AllocateMetadata() {
   wrappers_left_in_current_page_--;
   return reinterpret_cast<void*>(CurrentPage()->start() + MetadataOffset() +
                                  index * layout_.metadata_size);
+}
+
+void InitSimToCpuWrapperPage() {
+  // Confirm the stub is visible and record its range for later use. This is a
+  // no-op while the shared body is a breakpoint placeholder -- the real work
+  // happens once the body is transcribed and a WrapperAllocator hands out pads.
+  // The call itself is what matters architecturally: it is the only live
+  // reference from stub_code.cc into wrapper.cc, and without it -dead_strip
+  // removes the entire allocator from gen_snapshot.
+  uword start = 0;
+  uword end = 0;
+  SimToCPUConfig::GetStubCodeRange(start, end);
+  USE(start);
+  USE(end);
 }
 
 }  // namespace shorebird
