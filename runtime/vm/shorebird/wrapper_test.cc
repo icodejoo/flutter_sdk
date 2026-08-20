@@ -4,6 +4,9 @@
 
 #include "vm/shorebird/wrapper.h"
 
+#include <mach/mach.h>
+#include <mach/mach_vm.h>
+
 #include "vm/unit_test.h"
 
 namespace dart {
@@ -121,6 +124,71 @@ VM_UNIT_TEST_CASE(WrapperAllocator_ContainsEntryPointBoundaries) {
   EXPECT(!allocator.ContainsEntryPoint(page, last + l.landing_pad_size));
   // A misaligned address inside the range is not an entry point either.
   EXPECT(!allocator.ContainsEntryPoint(page, first + 1));
+}
+
+// AllocateWrapperPage must refuse an empty stub range rather than remap zero
+// bytes -- the configs report an empty range until plan #2 generates stubs.
+VM_UNIT_TEST_CASE(WrapperAllocator_RejectsEmptyStubRange) {
+  const Layout l = Layout::fromTemplate<WrapperLayout<CPUToSimConfig>>();
+  WrapperAllocator allocator(l);
+  uword page = 0;
+  EXPECT(!allocator.AllocateWrapperPage(CodeRange(), &page));
+  EXPECT_EQ(static_cast<uword>(0), page);
+}
+
+// The RX half is a copy-on-write remap of the source, so it must start out
+// reading identical to the source and writes must not propagate back.
+VM_UNIT_TEST_CASE(WrapperAllocator_RxHalfIsCopyOnWrite) {
+  const Layout l = Layout::fromTemplate<WrapperLayout<CPUToSimConfig>>();
+  WrapperAllocator allocator(l);
+
+  // Stand in for generated stub code with an ordinary RW allocation.
+  const intptr_t source_size = l.rx_mapping_size;
+  void* source = nullptr;
+  EXPECT_EQ(KERN_SUCCESS,
+            vm_allocate(mach_task_self(),
+                        reinterpret_cast<vm_address_t*>(&source),
+                        source_size, VM_FLAGS_ANYWHERE));
+  uint8_t* src = reinterpret_cast<uint8_t*>(source);
+  for (intptr_t i = 0; i < source_size; i++) {
+    src[i] = static_cast<uint8_t>(i & 0xff);
+  }
+
+  CodeRange range;
+  range.begin = reinterpret_cast<uword>(source);
+  range.end = range.begin + source_size;
+
+  uword page = 0;
+  EXPECT(allocator.AllocateWrapperPage(range, &page));
+  EXPECT(page != 0);
+
+  uint8_t* mapped = reinterpret_cast<uint8_t*>(page);
+  // Reads through the remap see the source bytes.
+  EXPECT_EQ(src[0], mapped[0]);
+  EXPECT_EQ(src[1234], mapped[1234]);
+  EXPECT_EQ(src[source_size - 1], mapped[source_size - 1]);
+
+  // The actual copy-on-write assertion: write THROUGH the remap and confirm
+  // the source is untouched. Nothing else in this test can detect a shared
+  // mapping -- verified by control, a copy=FALSE remap passes every other
+  // assertion here, including the metadata check below, because that write
+  // lands at rx_mapping_size which is outside the remapped span and so can
+  // never alias the source regardless of copy semantics.
+  const uint8_t original = src[1234];
+  mapped[1234] = static_cast<uint8_t>(0xAA);
+  EXPECT_EQ(static_cast<uint8_t>(0xAA), mapped[1234]);
+  EXPECT_EQ(original, src[1234]);
+
+  // The RW metadata half is writable and starts zeroed.
+  uword* metadata = reinterpret_cast<uword*>(page + l.rx_mapping_size);
+  EXPECT_EQ(static_cast<uword>(0), metadata[0]);
+  metadata[0] = static_cast<uword>(0xdeadbeef);
+  EXPECT_EQ(static_cast<uword>(0xdeadbeef), metadata[0]);
+  // Writing metadata must not have touched the source.
+  EXPECT_EQ(static_cast<uint8_t>(0), src[0]);
+
+  vm_deallocate(mach_task_self(), reinterpret_cast<vm_address_t>(source),
+                source_size);
 }
 
 }  // namespace shorebird
