@@ -6,6 +6,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <memory>
 #include <string>
 #include <utility>
@@ -76,14 +77,38 @@ void ShorebirdLinker::InitializeWithDispatchTableLinkInfo(
 
 namespace {
 
-// Reads a file entirely into a heap-allocated buffer. Returns true and sets
-// *buf/*size on success, false on any error. Caller must free(*buf).
+// Slack allocated past the logical end of every file buffer, filled with
+// varint TERMINATOR bytes.
 //
-// An empty file is reported as an error rather than handed on as a zero-length
-// buffer: every one of these formats begins with a count, so zero bytes cannot
-// be a valid encoding, and ReadStream's bounds ASSERT is compiled out in
-// Release/Product builds -- decoding a zero-length buffer would read off the
-// end of the allocation instead of failing.
+// ReadStream's bounds checks are ASSERTs and compile out in Release and
+// Product, so a truncated varint at the end of a malformed file would otherwise
+// read until it happened to find a terminator -- unbounded, and measured at
+// 4831 bytes past the end on a 4-byte corrupt file before this was fixed.
+//
+// The decoder (ReadStream::Read, datastream.h) continues while the byte is
+// <= kMaxUnsignedDataPerByte (127) and stops on any byte >= 128, identically for
+// the signed and unsigned forms. So the fill byte MUST be >= 128. Zero-filling
+// is precisely wrong: 0x00 is a continuation byte and would invite the very
+// overrun this guards against. With 0xFF here, a varint starting at the last
+// logical byte terminates at most one byte into the slack, so any overread stays
+// inside our own allocation and PendingBytes() bottoms out at -1.
+constexpr uint8_t kVarintTerminator = 0xFF;
+constexpr intptr_t kReadSlack = 16;
+
+// The fewest bytes a single entry can occupy in any of the three formats: three
+// varints at one byte each. Used to reject a count that the remaining bytes
+// could not possibly hold, before it reaches reserve().
+constexpr intptr_t kMinBytesPerEntry = 3;
+
+// A (lo, hi) range pair is two varints, so at least two bytes.
+constexpr intptr_t kMinBytesPerRange = 2;
+
+// Reads a file entirely into a heap-allocated, zero-padded buffer. Returns true
+// and sets *buf/*size (the LOGICAL size, excluding slack) on success, false on
+// any error. Caller must free(*buf).
+//
+// An empty file is an error rather than a zero-length buffer: every one of these
+// formats begins with a count, so zero bytes cannot be a valid encoding.
 bool ReadFileIntoBuffer(const char* path, uint8_t** buf, intptr_t* size) {
   FILE* f = fopen(path, "rb");
   if (f == nullptr) {
@@ -103,7 +128,7 @@ bool ReadFileIntoBuffer(const char* path, uint8_t** buf, intptr_t* size) {
     return false;
   }
   rewind(f);
-  uint8_t* data = reinterpret_cast<uint8_t*>(malloc(len));
+  uint8_t* data = reinterpret_cast<uint8_t*>(malloc(len + kReadSlack));
   if (data == nullptr) {
     fclose(f);
     return false;
@@ -114,54 +139,92 @@ bool ReadFileIntoBuffer(const char* path, uint8_t** buf, intptr_t* size) {
     return false;
   }
   fclose(f);
+  memset(data + len, kVarintTerminator, kReadSlack);
   *buf = data;
   *size = static_cast<intptr_t>(len);
   return true;
 }
 
+bool AtEnd(ReadStream* stream) {
+  return stream->PendingBytes() <= 0;
+}
+
+// Reads one unsigned varint, refusing to start a read at the end of the buffer.
+bool TryReadUnsigned(ReadStream* stream, intptr_t* out) {
+  if (AtEnd(stream)) return false;
+  *out = stream->ReadUnsigned<intptr_t>();
+  return true;
+}
+
+// True only if `count` entries of at least `min_bytes_each` could fit in what
+// remains. This is the guard that stops a corrupt count from driving an
+// unbounded reserve() or a very long read loop.
+bool PlausibleCount(ReadStream* stream, intptr_t count, intptr_t min_bytes_each) {
+  if (count < 0) return false;
+  return count <= stream->PendingBytes() / min_bytes_each;
+}
+
 // str := len:u, char:s * len
 // Mirrors WriteString() in link_info.cc, which length-prefixes and then writes
 // each character with Write<int32_t> -- the signed varint form, so this must
-// read back with Read<int32_t> (kEndByteMarker), not ReadUnsigned.
-std::string ReadString(ReadStream* stream) {
-  const intptr_t len = stream->ReadUnsigned<intptr_t>();
-  std::string result;
-  result.reserve(static_cast<size_t>(len));
+// read back with Read<int32_t> (kEndByteMarker), not ReadUnsigned. Each
+// character occupies at least one byte, so a length exceeding the bytes
+// remaining is corrupt.
+bool TryReadString(ReadStream* stream, std::string* out) {
+  intptr_t len = 0;
+  if (!TryReadUnsigned(stream, &len)) return false;
+  if (len < 0 || len > stream->PendingBytes()) return false;
+  out->clear();
+  out->reserve(static_cast<size_t>(len));
   for (intptr_t i = 0; i < len; i++) {
-    const int32_t ch = stream->Read<int32_t>();
-    result.push_back(static_cast<char>(ch));
+    if (AtEnd(stream)) return false;
+    out->push_back(static_cast<char>(stream->Read<int32_t>()));
   }
-  return result;
+  return true;
 }
 
 }  // namespace
 
-std::unique_ptr<ClassTableLinkInfo> ReadClassTableLinkInfo(ReadStream* stream) {
+std::unique_ptr<ClassTableLinkInfo> ReadClassTableLinkInfo(ReadStream* stream,
+                                                           bool* ok) {
+  if (ok != nullptr) *ok = true;
+  auto fail = [&]() -> std::unique_ptr<ClassTableLinkInfo> {
+    if (ok != nullptr) *ok = false;
+    return std::make_unique<ClassTableLinkInfo>(std::vector<ClassInfo>{},
+                                                /*num_cids=*/0);
+  };
+
   // count:u, { id:u, name:str, hash:str } * count, num_cids:u
   //
   // Count-driven: read the count, loop exactly that many times, and only then
   // read the trailer. Looping until the buffer is exhausted would swallow
   // num_cids as a phantom entry while still looking like a clean parse.
-  const intptr_t count = stream->ReadUnsigned<intptr_t>();
+  intptr_t count = 0;
+  if (!TryReadUnsigned(stream, &count)) return fail();
+  if (!PlausibleCount(stream, count, kMinBytesPerEntry)) return fail();
+
   std::vector<ClassInfo> classes;
   classes.reserve(static_cast<size_t>(count));
   for (intptr_t i = 0; i < count; i++) {
     ClassInfo info;
-    info.cid = stream->ReadUnsigned<intptr_t>();
-    info.name = ReadString(stream);
-    info.hash = ReadString(stream);
+    if (!TryReadUnsigned(stream, &info.cid)) return fail();
+    if (!TryReadString(stream, &info.name)) return fail();
+    if (!TryReadString(stream, &info.hash)) return fail();
     classes.push_back(std::move(info));
   }
   // Trailing scalar -- after the loop, not inside it.
-  const intptr_t num_cids = stream->ReadUnsigned<intptr_t>();
+  intptr_t num_cids = 0;
+  if (!TryReadUnsigned(stream, &num_cids)) return fail();
 
   return std::make_unique<ClassTableLinkInfo>(std::move(classes), num_cids);
 }
 
-std::unique_ptr<ClassTableLinkInfo> ReadClassTableLinkInfo(const char* path) {
+std::unique_ptr<ClassTableLinkInfo> ReadClassTableLinkInfo(const char* path,
+                                                           bool* ok) {
   uint8_t* buf = nullptr;
   intptr_t size = 0;
   if (path == nullptr || !ReadFileIntoBuffer(path, &buf, &size)) {
+    if (ok != nullptr) *ok = false;
     return std::make_unique<ClassTableLinkInfo>(std::vector<ClassInfo>{},
                                                 /*num_cids=*/0);
   }
@@ -169,56 +232,85 @@ std::unique_ptr<ClassTableLinkInfo> ReadClassTableLinkInfo(const char* path) {
   std::unique_ptr<uint8_t, decltype(&free)> guard(buf, free);
 
   ReadStream stream(buf, size);
-  return ReadClassTableLinkInfo(&stream);
+  return ReadClassTableLinkInfo(&stream, ok);
 }
 
-std::unique_ptr<FieldTableLinkInfo> ReadFieldTableLinkInfo(ReadStream* stream) {
+std::unique_ptr<FieldTableLinkInfo> ReadFieldTableLinkInfo(ReadStream* stream,
+                                                           bool* ok) {
+  if (ok != nullptr) *ok = true;
+  auto fail = [&]() -> std::unique_ptr<FieldTableLinkInfo> {
+    if (ok != nullptr) *ok = false;
+    return std::make_unique<FieldTableLinkInfo>(std::vector<FieldInfo>{},
+                                                /*max_field_id=*/0);
+  };
+
   // count:u, { id:u, name:str, hash:str } * count, max_field_id:u
-  const intptr_t count = stream->ReadUnsigned<intptr_t>();
+  intptr_t count = 0;
+  if (!TryReadUnsigned(stream, &count)) return fail();
+  if (!PlausibleCount(stream, count, kMinBytesPerEntry)) return fail();
+
   std::vector<FieldInfo> fields;
   fields.reserve(static_cast<size_t>(count));
   for (intptr_t i = 0; i < count; i++) {
     FieldInfo info;
-    info.id = stream->ReadUnsigned<intptr_t>();
-    info.name = ReadString(stream);
-    info.hash = ReadString(stream);
+    if (!TryReadUnsigned(stream, &info.id)) return fail();
+    if (!TryReadString(stream, &info.name)) return fail();
+    if (!TryReadString(stream, &info.hash)) return fail();
     fields.push_back(std::move(info));
   }
   // Trailing scalar.
-  const intptr_t max_field_id = stream->ReadUnsigned<intptr_t>();
+  intptr_t max_field_id = 0;
+  if (!TryReadUnsigned(stream, &max_field_id)) return fail();
 
   return std::make_unique<FieldTableLinkInfo>(std::move(fields), max_field_id);
 }
 
-std::unique_ptr<FieldTableLinkInfo> ReadFieldTableLinkInfo(const char* path) {
+std::unique_ptr<FieldTableLinkInfo> ReadFieldTableLinkInfo(const char* path,
+                                                           bool* ok) {
   uint8_t* buf = nullptr;
   intptr_t size = 0;
   if (path == nullptr || !ReadFileIntoBuffer(path, &buf, &size)) {
+    if (ok != nullptr) *ok = false;
     return std::make_unique<FieldTableLinkInfo>(std::vector<FieldInfo>{},
                                                 /*max_field_id=*/0);
   }
   std::unique_ptr<uint8_t, decltype(&free)> guard(buf, free);
 
   ReadStream stream(buf, size);
-  return ReadFieldTableLinkInfo(&stream);
+  return ReadFieldTableLinkInfo(&stream, ok);
 }
 
 std::unique_ptr<DispatchTableLinkInfo> ReadDispatchTableLinkInfo(
-    ReadStream* stream) {
+    ReadStream* stream,
+    bool* ok) {
+  if (ok != nullptr) *ok = true;
+  auto fail = [&]() -> std::unique_ptr<DispatchTableLinkInfo> {
+    if (ok != nullptr) *ok = false;
+    return std::make_unique<DispatchTableLinkInfo>(
+        std::vector<SelectorRowInfo>{});
+  };
+
   // count:u, { offset:u, hash:str, nranges:u, (lo:u, hi:u)*nranges } * count
   // No trailing scalar; the end of the entry loop is the end of the data.
-  const intptr_t count = stream->ReadUnsigned<intptr_t>();
+  intptr_t count = 0;
+  if (!TryReadUnsigned(stream, &count)) return fail();
+  if (!PlausibleCount(stream, count, kMinBytesPerEntry)) return fail();
+
   std::vector<SelectorRowInfo> selectors;
   selectors.reserve(static_cast<size_t>(count));
   for (intptr_t i = 0; i < count; i++) {
     SelectorRowInfo row;
-    row.offset = stream->ReadUnsigned<intptr_t>();
-    row.hash = ReadString(stream);
-    const intptr_t nranges = stream->ReadUnsigned<intptr_t>();
+    if (!TryReadUnsigned(stream, &row.offset)) return fail();
+    if (!TryReadString(stream, &row.hash)) return fail();
+    intptr_t nranges = 0;
+    if (!TryReadUnsigned(stream, &nranges)) return fail();
+    if (!PlausibleCount(stream, nranges, kMinBytesPerRange)) return fail();
     row.ranges.reserve(static_cast<size_t>(nranges));
     for (intptr_t j = 0; j < nranges; j++) {
-      const intptr_t lo = stream->ReadUnsigned<intptr_t>();
-      const intptr_t hi = stream->ReadUnsigned<intptr_t>();
+      intptr_t lo = 0;
+      intptr_t hi = 0;
+      if (!TryReadUnsigned(stream, &lo)) return fail();
+      if (!TryReadUnsigned(stream, &hi)) return fail();
       row.ranges.push_back({lo, hi});
     }
     selectors.push_back(std::move(row));
@@ -228,17 +320,19 @@ std::unique_ptr<DispatchTableLinkInfo> ReadDispatchTableLinkInfo(
 }
 
 std::unique_ptr<DispatchTableLinkInfo> ReadDispatchTableLinkInfo(
-    const char* path) {
+    const char* path,
+    bool* ok) {
   uint8_t* buf = nullptr;
   intptr_t size = 0;
   if (path == nullptr || !ReadFileIntoBuffer(path, &buf, &size)) {
+    if (ok != nullptr) *ok = false;
     return std::make_unique<DispatchTableLinkInfo>(
         std::vector<SelectorRowInfo>{});
   }
   std::unique_ptr<uint8_t, decltype(&free)> guard(buf, free);
 
   ReadStream stream(buf, size);
-  return ReadDispatchTableLinkInfo(&stream);
+  return ReadDispatchTableLinkInfo(&stream, ok);
 }
 
 }  // namespace dart
