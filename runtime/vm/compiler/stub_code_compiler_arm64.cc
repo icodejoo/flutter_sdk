@@ -762,15 +762,12 @@ void StubCodeCompiler::GenerateInterpretedFfiCallbackTrampolineStub() {
 // The pad count and pad size come from the Layout so that both directions share
 // this code path.
 //
-// The shared body itself (kSharedBodySize bytes for each direction) is
-// reverse-engineered from Shorebird's binary and not yet emitted; the
-// Breakpoint placeholder is replaced in the same commit that arrives with the
-// real body, at which point the body-size assertion is added here.
+// Leaves `body` bound, so the caller emits its direction's shared body straight
+// after and asserts its size.
 static void GenerateShorebirdWrapperPads(
     Assembler* assembler,
-    const dart::shorebird::WrapperAllocator::Layout& layout) {
-  Label body;
-
+    const dart::shorebird::WrapperAllocator::Layout& layout,
+    Label* body) {
   // IP0 (TMP / R16) is used here because that is what Shorebird uses: the
   // emitted pad word is 0x10000010, which decodes to `adr x16, #0` (x16 ==
   // IP0), verified by assembling `adr x16, .` with clang and comparing the
@@ -788,23 +785,12 @@ static void GenerateShorebirdWrapperPads(
     // identify which wrapper was entered. IP0 is Shorebird's choice (encoding
     // 0x10000010 = `adr x16, #0`); the shared body reads it from there.
     __ adr(IP0, Immediate(0));
-    __ b(&body);
+    __ b(body);
   }
 
   ASSERT_EQUAL(__ CodeSize(), num_pads * pad_size);
 
-  __ Bind(&body);
-
-  // shared_stub_start marks the start of the shared body for this direction.
-  // The body-size assertion (ASSERT_EQUAL(__ CodeSize() - shared_stub_start,
-  // layout.shared_body_size)) is added when the real body replaces the
-  // Breakpoint placeholder below.
-  const intptr_t shared_stub_start = __ CodeSize();
-  USE(shared_stub_start);
-
-  // Placeholder body: replaced when the real body is reverse-engineered from
-  // Shorebird's binary.
-  __ Breakpoint();
+  __ Bind(body);
 }
 
 void StubCodeCompiler::GenerateTransitionDartToSimulatorIfNeededStub() {
@@ -813,16 +799,67 @@ void StubCodeCompiler::GenerateTransitionDartToSimulatorIfNeededStub() {
   using dart::shorebird::WrapperLayout;
   const WrapperAllocator::Layout layout =
       WrapperAllocator::Layout::fromTemplate<WrapperLayout<CPUToSimConfig>>();
-  GenerateShorebirdWrapperPads(assembler, layout);
+
+  Label body;
+  GenerateShorebirdWrapperPads(assembler, layout, &body);
+
+  // Placeholder. Their CPU->Sim body is 272 bytes and calls
+  // compiler::RunOnSimulator, and it has not been transcribed yet -- that is
+  // Phase D. Until then CPUToSimConfig::GetStubCodeRange reports an empty range,
+  // so no page is ever mapped from this stub and no pad can be entered.
+  __ Breakpoint();
 }
 
 void StubCodeCompiler::GenerateTransitionDartToCpuIfNeededStub() {
+  using dart::shorebird::Metadata;
   using dart::shorebird::SimToCPUConfig;
   using dart::shorebird::WrapperAllocator;
   using dart::shorebird::WrapperLayout;
   const WrapperAllocator::Layout layout =
       WrapperAllocator::Layout::fromTemplate<WrapperLayout<SimToCPUConfig>>();
-  GenerateShorebirdWrapperPads(assembler, layout);
+
+  Label body;
+  GenerateShorebirdWrapperPads(assembler, layout, &body);
+  const intptr_t body_start = __ CodeSize();
+
+  // Seven instructions, transcribed one by one from their
+  // GenerateTransitionDartToCpuIfNeededStub at 0x10046c5f0 -- see
+  // spikes/shorebird_linkinfo_oracle/WRAPPER_STUBS.md section 7. It is not a
+  // masked thunk: it masks nothing and branches on Thread::is_simulating_.
+  //
+  // Thread::is_simulating_ cannot be read through target::Thread, because
+  // runtime_offsets_extracted.h is a checked-in table that this machine cannot
+  // regenerate (see thread.h). The host offset stands in for the target offset,
+  // which is only valid while the two layouts agree. Rather than assume that,
+  // check it against a neighbouring Thread field that *is* in the table: if the
+  // extracted offset and the host offset agree there, the layouts agree, and a
+  // cross-architecture gen_snapshot fails loudly here instead of silently
+  // emitting a wrong displacement.
+  RELEASE_ASSERT(target::Thread::exit_through_ffi_offset() ==
+                 dart::Thread::exit_through_ffi_offset());
+
+  // A pad is 8 bytes and a Metadata is 8 bytes, so one constant displacement
+  // carries pad i onto Metadata i -- no mask, no scaling. The pad has already
+  // left its own address in TMP via `adr x16, #0`.
+  __ LoadImmediate(TMP2, layout.rx_mapping_size);          // mov  x17, #0x8000
+  __ add(TMP, TMP, Operand(TMP2));                         // add  x16, x16, x17
+  __ ldr(TMP, Address(TMP, OFFSET_OF(Metadata, target_entry_point)),
+         kEightBytes);                                     // ldr  x16, [x16]
+  __ ldr(TMP2, Address(THR, dart::Thread::is_simulating_offset()),
+         kEightBytes);                                     // ldr  x17, [THR, #_]
+
+  Label already_on_cpu;
+  // Still interpreting -> hand the target, which is in TMP because that is the
+  // register the hypercall handler reads, back to the simulator and do not
+  // return. Already on the CPU -> tail-jump. The polarity is theirs: the same
+  // cbz appears in the CPU->Sim body with the opposite sense under one and the
+  // same meaning of the flag.
+  __ cbz(&already_on_cpu, TMP2, kEightBytes);              // cbz  x17, +8
+  __ brk(Instr::kRunDartOnCPUCode);                        // brk  #0xb12d
+  __ Bind(&already_on_cpu);
+  __ br(TMP);                                              // br   x16
+
+  ASSERT_EQUAL(__ CodeSize() - body_start, layout.shared_body_size);
 }
 
 void StubCodeCompiler::GenerateDispatchTableNullErrorStub() {
