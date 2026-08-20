@@ -102,9 +102,14 @@ class WrapperAllocator {
     // what lets one class serve both directions.
     std::function<void(uword&, uword&)> get_stub_code_range;  // 0x40
 
-    // Their wrapper.h:93. The wrapper count is derived, never spelled out: one
-    // shared body plus a run of fixed-size landing pads fills one page. This
-    // reproduces both of their counts -- 2014 for CPUToSim, and 2044 for
+    // Their wrapper.h:93. The wrapper count is derived, never spelled out: a
+    // run of fixed-size landing pads followed by one shared body fills a page.
+    // The order is upstream's GenerateFfiCallbackTrampolineStub, which emits
+    // NumCallbackTrampolinesPerPage() two-instruction pads, asserts the code
+    // size is exactly pads * pad size, and only then binds the shared body.
+    // That is also why offset_of_first_wrapper_in_page_ is measured from the
+    // stub's entry point: the entry point is the first pad.
+    // Reproduces both of their counts -- 2014 for CPUToSim, and 2044 for
     // SimToCPU, the latter a truncated 2044.5.
     template <typename C>
     static Layout fromTemplate() {
