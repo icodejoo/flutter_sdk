@@ -4,57 +4,91 @@
 
 #include "vm/shorebird/wrapper.h"
 
-#include <mach/mach.h>
-#include <mach/mach_vm.h>
-
 namespace dart {
 namespace shorebird {
 
 // Their DW_AT_byte_size for WrapperAllocator. A compile-time assert needs no
 // access to the private fields (which is why the offsetof version won't
-// compile), costs nothing at runtime, and breaks the build the moment the
-// layout drifts. Field *ordering* is covered more meaningfully by the
-// round-trip arithmetic tests than an offset check would be.
+// compile) and breaks the build the moment the layout drifts. Note that it
+// constrains only widths: it passed just as happily when stub_page_ was a bare
+// uword and wrapper_pages_ held uwords, which is precisely the bug that made
+// the destructor unable to free anything.
 static_assert(sizeof(WrapperAllocator) == 0x98,
               "WrapperAllocator must match Shorebird's 0x98 layout");
 
 // The real implementations resolve the generated stub's address range. The
-// stubs do not exist until plan #2, so these report an empty range for now.
-// Task 3 tests assert that an empty range is rejected rather than remapped.
-CodeRange CPUToSimConfig::GetStubCodeRange() {
-  return CodeRange();
+// stubs do not exist until the stub-generator work, so these report an empty
+// range, which EnsureStubPage treats as "no page yet".
+void CPUToSimConfig::GetStubCodeRange(uword& code_start, uword& code_end) {
+  code_start = 0;
+  code_end = 0;
 }
 
-CodeRange SimToCPUConfig::GetStubCodeRange() {
-  return CodeRange();
+void SimToCPUConfig::GetStubCodeRange(uword& code_start, uword& code_end) {
+  code_start = 0;
+  code_end = 0;
 }
 
-WrapperAllocator::WrapperAllocator(const Layout& layout)
-    : offset_of_first_wrapper_in_page_(layout.shared_body_size),
-      wrappers_left_in_current_page_(0),
-      layout_(layout) {}
+uword WrapperAllocator::Layout::CodeSize() const {
+  if (get_stub_code_range == nullptr) {
+    return 0;
+  }
+  uword code_start = 0;
+  uword code_end = 0;
+  get_stub_code_range(code_start, code_end);
+  return code_end - code_start;
+}
 
-WrapperAllocator::~WrapperAllocator() {}
+WrapperAllocator::WrapperAllocator(const Layout& layout) : layout_(layout) {}
 
-intptr_t WrapperAllocator::MetadataOffset(uword page, uword wrapper) const {
+WrapperAllocator::~WrapperAllocator() {
+  // Upstream's ~FfiCallbackMetadata, verbatim: the VirtualMemory objects are
+  // new-allocated and own their mappings, so deleting them unmaps the pages.
+  delete stub_page_;
+  for (intptr_t i = 0; i < wrapper_pages_.length(); i++) {
+    delete wrapper_pages_[i];
+  }
+}
+
+uword WrapperAllocator::MappingStart(uword address) const {
+  return address & ~static_cast<uword>(layout_.MappingAlignment() - 1);
+}
+
+intptr_t WrapperAllocator::MetadataOffset() const {
+  return layout_.rx_mapping_size;
+}
+
+void* WrapperAllocator::MetadataForWrapper(uword wrapper) const {
+  const uword page = MappingStart(wrapper);
   const intptr_t index = static_cast<intptr_t>(
       (wrapper - page - offset_of_first_wrapper_in_page_) /
       layout_.landing_pad_size);
-  return index * layout_.metadata_size;
+  return reinterpret_cast<void*>(page + MetadataOffset() +
+                                 index * layout_.metadata_size);
 }
 
-uword WrapperAllocator::MetadataForWrapper(uword page, uword wrapper) const {
-  return page + layout_.rx_mapping_size + MetadataOffset(page, wrapper);
-}
-
-uword WrapperAllocator::WrapperOfMetadata(uword page, uword metadata) const {
+uword WrapperAllocator::WrapperOfMetadata(void* metadata) const {
+  const uword address = reinterpret_cast<uword>(metadata);
+  const uword page = MappingStart(address);
   const intptr_t index = static_cast<intptr_t>(
-      (metadata - page - layout_.rx_mapping_size) / layout_.metadata_size);
+      (address - page - MetadataOffset()) / layout_.metadata_size);
   return page + offset_of_first_wrapper_in_page_ +
          index * layout_.landing_pad_size;
 }
 
-bool WrapperAllocator::ContainsEntryPoint(uword page, uword entry_point) const {
+bool WrapperAllocator::ContainsEntryPoint(uword entry_point, uword* target) {
+  const uword page = MappingStart(entry_point);
+  bool is_ours = false;
+  for (intptr_t i = 0; i < wrapper_pages_.length(); i++) {
+    if (wrapper_pages_[i]->start() == page) {
+      is_ours = true;
+      break;
+    }
+  }
+  if (!is_ours) {
+    return false;
+  }
+
   const uword first = page + offset_of_first_wrapper_in_page_;
   if (entry_point < first) {
     return false;
@@ -63,97 +97,94 @@ bool WrapperAllocator::ContainsEntryPoint(uword page, uword entry_point) const {
   if ((delta % layout_.landing_pad_size) != 0) {
     return false;
   }
-  return (delta / layout_.landing_pad_size) <
-         static_cast<uword>(layout_.num_wrappers_per_page);
-}
-
-bool WrapperAllocator::AllocateWrapperPage(const CodeRange& stub_code,
-                                           uword* page) {
-  if (stub_code.size() <= 0) {
+  if ((delta / layout_.landing_pad_size) >=
+      static_cast<uword>(layout_.num_wrappers_per_page)) {
     return false;
   }
 
-  const mach_vm_size_t total =
-      static_cast<mach_vm_size_t>(layout_.rx_mapping_size) +
-      static_cast<mach_vm_size_t>(layout_.rw_mapping_size);
-
-  // Reserve both halves as one contiguous region so that the metadata half is
-  // always exactly rx_mapping_size above the wrapper half, which is the
-  // invariant MetadataForWrapper relies on.
-  mach_vm_address_t base = 0;
-  if (mach_vm_allocate(mach_task_self(), &base, total, VM_FLAGS_ANYWHERE) !=
-      KERN_SUCCESS) {
-    return false;
+  if (target != nullptr) {
+    *target = reinterpret_cast<Metadata*>(MetadataForWrapper(entry_point))
+                  ->target_entry_point;
   }
-
-  // Overwrite the RX half with a COW view of the stub's code. copy=TRUE is what
-  // makes this copy-on-write rather than shared, so per-page divergence stays
-  // local to this mapping.
-  mach_vm_address_t target = base;
-  vm_prot_t cur_prot = VM_PROT_NONE;
-  vm_prot_t max_prot = VM_PROT_NONE;
-  const kern_return_t kr = mach_vm_remap(
-      mach_task_self(), &target,
-      static_cast<mach_vm_size_t>(layout_.rx_mapping_size),
-      /*mask=*/0, VM_FLAGS_OVERWRITE, mach_task_self(),
-      static_cast<mach_vm_address_t>(stub_code.begin),
-      /*copy=*/TRUE, &cur_prot, &max_prot, VM_INHERIT_NONE);
-  if (kr != KERN_SUCCESS) {
-    mach_vm_deallocate(mach_task_self(), base, total);
-    return false;
-  }
-
-  wrapper_pages_.Add(static_cast<uword>(base));
-  *page = static_cast<uword>(base);
   return true;
 }
 
-uword WrapperAllocator::EnsureNextWrapperEntry(const CodeRange& stub_code) {
-  if (wrappers_left_in_current_page_ <= 0) {
-    uword page = 0;
-    if (!AllocateWrapperPage(stub_code, &page)) {
-      return 0;
-    }
-    // AllocateWrapperPage appended the page, so CurrentPage() is now it.
-    wrappers_left_in_current_page_ = layout_.num_wrappers_per_page;
+void WrapperAllocator::EnsureStubPage() {
+  if (stub_page_ != nullptr) {
+    return;
   }
-  const intptr_t index =
-      layout_.num_wrappers_per_page - wrappers_left_in_current_page_;
+
+  uword code_start = 0;
+  uword code_end = 0;
+  layout_.get_stub_code_range(code_start, code_end);
+  if (code_start == 0 || code_end <= code_start) {
+    return;
+  }
+
+  const uword page_start =
+      Utils::RoundDown(code_start, VirtualMemory::PageSize());
+  ASSERT((code_start - page_start) + (code_end - code_start) <=
+         static_cast<uword>(layout_.rx_mapping_size));
+
+  // The end bound is tight and deliberately unaligned. Rounding it up to a page
+  // would make DuplicateRX read past the end of the code area -- upstream's
+  // EnsureStubPageLocked carries the same comment for the same reason. Our
+  // previous version remapped a fixed rx_mapping_size from the stub address
+  // regardless of how long the stub actually was.
+  stub_page_ = VirtualMemory::ForImagePage(
+      reinterpret_cast<void*>(page_start), code_end - page_start);
+  offset_of_first_wrapper_in_page_ = code_start - page_start;
+}
+
+VirtualMemory* WrapperAllocator::AllocateWrapperPage() {
+  EnsureStubPage();
+  if (stub_page_ == nullptr) {
+    return nullptr;
+  }
+
+  // Aligning to MappingAlignment() is what lets MappingStart() recover a page
+  // base by masking, so a wrapper address alone is enough to find its metadata.
+  VirtualMemory* page = VirtualMemory::AllocateAligned(
+      layout_.MappingSize(), layout_.MappingAlignment(),
+      /*is_executable=*/false, /*is_compressed=*/false,
+      layout_.wrapper_page_name);
+  if (page == nullptr) {
+    return nullptr;
+  }
+
+  // Copy-on-write duplicate of the stub's code over the RX half. Divergence
+  // stays local to this mapping; nothing writes instructions at runtime.
+  if (!stub_page_->DuplicateRX(page)) {
+    delete page;
+    return nullptr;
+  }
+  return page;
+}
+
+void WrapperAllocator::EnsureNextWrapperEntry() {
+  if (wrappers_left_in_current_page_ > 0) {
+    return;
+  }
+  VirtualMemory* page = AllocateWrapperPage();
+  if (page == nullptr) {
+    return;
+  }
+  wrapper_pages_.Add(page);
+  wrappers_left_in_current_page_ =
+      static_cast<size_t>(layout_.num_wrappers_per_page);
+}
+
+void* WrapperAllocator::AllocateMetadata() {
+  EnsureNextWrapperEntry();
+  if (wrappers_left_in_current_page_ == 0) {
+    return nullptr;
+  }
+
+  const intptr_t index = layout_.num_wrappers_per_page -
+                         static_cast<intptr_t>(wrappers_left_in_current_page_);
   wrappers_left_in_current_page_--;
-  return CurrentPage() + offset_of_first_wrapper_in_page_ +
-         index * layout_.landing_pad_size;
-}
-
-uword WrapperAllocator::WrapEntryPoint(const CodeRange& stub_code,
-                                       uword target) {
-  const uword wrapper = EnsureNextWrapperEntry(stub_code);
-  if (wrapper == 0) {
-    return 0;
-  }
-  // The only runtime write. No instructions are emitted here -- the landing pad
-  // and shared body were generated at build time and arrived via the COW remap.
-  Metadata* metadata =
-      reinterpret_cast<Metadata*>(MetadataForWrapper(CurrentPage(), wrapper));
-  metadata->target_entry_point = target;
-  return wrapper;
-}
-
-uword WrapperAllocator::PageOfWrapper(uword wrapper) const {
-  for (intptr_t i = 0; i < wrapper_pages_.length(); i++) {
-    if (ContainsEntryPoint(wrapper_pages_[i], wrapper)) {
-      return wrapper_pages_[i];
-    }
-  }
-  return 0;
-}
-
-uword WrapperAllocator::TargetOfWrapper(uword wrapper) const {
-  const uword page = PageOfWrapper(wrapper);
-  if (page == 0) {
-    return 0;
-  }
-  return reinterpret_cast<Metadata*>(MetadataForWrapper(page, wrapper))
-      ->target_entry_point;
+  return reinterpret_cast<void*>(CurrentPage()->start() + MetadataOffset() +
+                                 index * layout_.metadata_size);
 }
 
 }  // namespace shorebird

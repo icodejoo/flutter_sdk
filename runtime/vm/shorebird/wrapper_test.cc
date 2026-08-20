@@ -7,10 +7,62 @@
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
 
+#include "platform/utils.h"
 #include "vm/unit_test.h"
+#include "vm/virtual_memory.h"
 
 namespace dart {
 namespace shorebird {
+
+using Layout = WrapperAllocator::Layout;
+
+// Stands in for a generated stub. Using a real function means the stub page is
+// genuinely RX and codesigned, which is what DuplicateRX requires -- an RW
+// stand-in would only pass in builds where its ASSERT is compiled out. This is
+// the same technique as upstream's DuplicateRXVirtualMemory test.
+static int testFunction(int x) {
+  return x * 2;
+}
+
+static constexpr intptr_t kTestStubSize = 64;
+
+static uword TestStubStart() {
+  return reinterpret_cast<uword>(&testFunction);
+}
+
+static void TestStubCodeRange(uword& code_start, uword& code_end) {
+  code_start = TestStubStart();
+  code_end = code_start + kTestStubSize;
+}
+
+// SimToCPUConfig's numbers with a stub range that actually exists. Built by
+// aggregate initialization because Layout's members are const in their DWARF,
+// so there is nothing to assign after the fact.
+static Layout TestLayout() {
+  using C = WrapperLayout<SimToCPUConfig>;
+  return Layout{C::kPageSize,
+                C::kRxMappingSize,
+                C::kRwMappingSize,
+                (C::kPageSize - C::kSharedBodySize) / C::kLandingPadSize,
+                C::kMetadataSize,
+                C::kLandingPadSize,
+                C::kSharedBodySize,
+                "test wrappers",
+                TestStubCodeRange};
+}
+
+// Offset of the stub within its own OS page. This is what
+// offset_of_first_wrapper_in_page_ holds -- upstream's
+// offset_of_first_trampoline_in_page_, computed as code_start - page_start.
+static uword ExpectedFirstWrapperOffset() {
+  const uword start = TestStubStart();
+  return start - Utils::RoundDown(start, VirtualMemory::PageSize());
+}
+
+static uword PageOf(const Layout& l, const void* address) {
+  return reinterpret_cast<uword>(address) &
+         ~static_cast<uword>(l.MappingAlignment() - 1);
+}
 
 // The constants below are Shorebird's own, read out of the DW_AT_const_value
 // entries in their shipped dSYM. See
@@ -33,6 +85,15 @@ VM_UNIT_TEST_CASE(WrapperLayout_DerivedCountsMatchTheirDwarf) {
   EXPECT_EQ(static_cast<intptr_t>(28), sim_to_cpu.shared_body_size);
   // (16384 - 28) / 8 == 2044.5, truncated to 2044.
   EXPECT_EQ(static_cast<intptr_t>(2044), sim_to_cpu.num_wrappers_per_page);
+}
+
+// rx_mapping_size is upstream's RXMappingSize(), which is 2 * kPageSize so that
+// a stub landing near a page boundary is still fully covered. That derivation,
+// not coincidence, is why both directions report 32768 despite having different
+// shared body sizes.
+VM_UNIT_TEST_CASE(WrapperLayout_RxMappingIsTwoPages) {
+  const Layout l = Layout::fromTemplate<WrapperLayout<CPUToSimConfig>>();
+  EXPECT_EQ(2 * l.page_size, l.rx_mapping_size);
 }
 
 // Guards that num_wrappers_per_page agrees with the three page fields it is
@@ -65,213 +126,210 @@ VM_UNIT_TEST_CASE(WrapperLayout_StructMatchesTheirDwarfSize) {
   EXPECT_EQ(static_cast<size_t>(0x40), offsetof(Layout, get_stub_code_range));
 }
 
-// The metadata half sits exactly one rx_mapping_size above the wrapper half,
-// so a wrapper and its metadata are the same index in two parallel arrays.
-VM_UNIT_TEST_CASE(WrapperAllocator_MetadataIsOneMappingAbove) {
+// MappingAlignment() is a power of two at least as large as one mapping, which
+// is the property MappingStart() relies on to recover a page base by masking.
+VM_UNIT_TEST_CASE(WrapperLayout_MappingSizeAndAlignment) {
   const Layout l = Layout::fromTemplate<WrapperLayout<CPUToSimConfig>>();
-  WrapperAllocator allocator(l);
-
-  const uword page = static_cast<uword>(0x100000000);
-  const uword first = page + l.shared_body_size;
-
-  EXPECT_EQ(page + l.rx_mapping_size, allocator.MetadataForWrapper(page, first));
-  EXPECT_EQ(first, allocator.WrapperOfMetadata(page, page + l.rx_mapping_size));
+  EXPECT_EQ(l.rx_mapping_size + l.rw_mapping_size, l.MappingSize());
+  EXPECT_EQ(static_cast<intptr_t>(65536), l.MappingSize());
+  EXPECT_EQ(static_cast<intptr_t>(65536), l.MappingAlignment());
+  EXPECT(Utils::IsPowerOfTwo(l.MappingAlignment()));
+  EXPECT(l.MappingAlignment() >= l.MappingSize());
 }
 
-VM_UNIT_TEST_CASE(WrapperAllocator_MetadataOffsetTracksWrapperIndex) {
+VM_UNIT_TEST_CASE(WrapperLayout_CodeSizeComesFromTheCallback) {
+  EXPECT_EQ(static_cast<uword>(kTestStubSize), TestLayout().CodeSize());
+  // The production configs report an empty range until the stubs exist.
+  EXPECT_EQ(static_cast<uword>(0),
+            Layout::fromTemplate<WrapperLayout<CPUToSimConfig>>().CodeSize());
+}
+
+// With no stub to duplicate there is nothing to hand out. Failing loudly here
+// rather than returning a pointer into an unmapped page is the whole reason
+// EnsureStubPage tolerates an empty range.
+VM_UNIT_TEST_CASE(WrapperAllocator_RejectsEmptyStubRange) {
   const Layout l = Layout::fromTemplate<WrapperLayout<CPUToSimConfig>>();
   WrapperAllocator allocator(l);
+  EXPECT(allocator.AllocateMetadata() == nullptr);
+}
 
-  const uword page = static_cast<uword>(0x100000000);
-  // Wrapper i lives at shared_body_size + i * landing_pad_size.
-  for (intptr_t i : {static_cast<intptr_t>(0), static_cast<intptr_t>(1),
-                     static_cast<intptr_t>(2013)}) {
-    const uword wrapper = page + l.shared_body_size + i * l.landing_pad_size;
-    EXPECT_EQ(i * l.metadata_size, allocator.MetadataOffset(page, wrapper));
-    EXPECT_EQ(page + l.rx_mapping_size + i * l.metadata_size,
-              allocator.MetadataForWrapper(page, wrapper));
-  }
+// The strongest check available for the duplication: run the copy. It proves
+// DuplicateRX succeeded, that the RX half is executable, that
+// offset_of_first_wrapper_in_page_ lands on the duplicated code rather than
+// somewhere else in the page, and that AllocateMetadata and WrapperOfMetadata
+// are inverse -- all from one observation.
+//
+// Note there is deliberately no write-through copy-on-write check anymore. The
+// duplicated half is RX, so nothing can write to it at all, which subsumes what
+// such a check asserted.
+NO_SANITIZE_UNDEFINED_FUNCTION  // See https://dartbug.com/52440
+VM_UNIT_TEST_CASE(WrapperAllocator_DuplicatedStubIsExecutable) {
+  const Layout l = TestLayout();
+  WrapperAllocator allocator(l);
+
+  void* metadata = allocator.AllocateMetadata();
+  EXPECT(metadata != nullptr);
+
+  const uword wrapper = allocator.WrapperOfMetadata(metadata);
+  const uword page = PageOf(l, metadata);
+  EXPECT_EQ(page + ExpectedFirstWrapperOffset(), wrapper);
+
+  auto duplicate = reinterpret_cast<int (*)(int)>(wrapper);
+  EXPECT(reinterpret_cast<uword>(duplicate) != TestStubStart());
+  EXPECT_EQ(246, duplicate(123));
 }
 
 // Round-tripping every wrapper index is what proves the two directions of the
 // mapping are actually inverse, not merely consistent at index 0.
 VM_UNIT_TEST_CASE(WrapperAllocator_WrapperMetadataRoundTrips) {
-  for (const Layout& l : {Layout::fromTemplate<WrapperLayout<CPUToSimConfig>>(),
-                          Layout::fromTemplate<WrapperLayout<SimToCPUConfig>>()}) {
-    WrapperAllocator allocator(l);
-    const uword page = static_cast<uword>(0x200000000);
-    for (intptr_t i = 0; i < l.num_wrappers_per_page; i++) {
-      const uword wrapper = page + l.shared_body_size + i * l.landing_pad_size;
-      const uword metadata = allocator.MetadataForWrapper(page, wrapper);
-      EXPECT_EQ(wrapper, allocator.WrapperOfMetadata(page, metadata));
-    }
+  const Layout l = TestLayout();
+  WrapperAllocator allocator(l);
+
+  void* first = allocator.AllocateMetadata();
+  EXPECT(first != nullptr);
+  const uword page = PageOf(l, first);
+  const uword offset = ExpectedFirstWrapperOffset();
+
+  for (intptr_t i = 0; i < l.num_wrappers_per_page; i++) {
+    const uword wrapper = page + offset + i * l.landing_pad_size;
+    void* metadata = allocator.MetadataForWrapper(wrapper);
+    EXPECT_EQ(page + l.rx_mapping_size + i * l.metadata_size,
+              reinterpret_cast<uword>(metadata));
+    EXPECT_EQ(wrapper, allocator.WrapperOfMetadata(metadata));
   }
 }
 
-VM_UNIT_TEST_CASE(WrapperAllocator_ContainsEntryPointBoundaries) {
-  const Layout l = Layout::fromTemplate<WrapperLayout<CPUToSimConfig>>();
-  WrapperAllocator allocator(l);
-  const uword page = static_cast<uword>(0x300000000);
-
-  const uword first = page + l.shared_body_size;
-  const uword last = first + (l.num_wrappers_per_page - 1) * l.landing_pad_size;
-
-  EXPECT(allocator.ContainsEntryPoint(page, first));
-  EXPECT(allocator.ContainsEntryPoint(page, last));
-  // The shared body is not a wrapper entry point.
-  EXPECT(!allocator.ContainsEntryPoint(page, page));
-  // One landing pad past the last is off the end.
-  EXPECT(!allocator.ContainsEntryPoint(page, last + l.landing_pad_size));
-  // A misaligned address inside the range is not an entry point either.
-  EXPECT(!allocator.ContainsEntryPoint(page, first + 1));
-}
-
-// AllocateWrapperPage must refuse an empty stub range rather than remap zero
-// bytes -- the configs report an empty range until plan #2 generates stubs.
-VM_UNIT_TEST_CASE(WrapperAllocator_RejectsEmptyStubRange) {
-  const Layout l = Layout::fromTemplate<WrapperLayout<CPUToSimConfig>>();
-  WrapperAllocator allocator(l);
-  uword page = 0;
-  EXPECT(!allocator.AllocateWrapperPage(CodeRange(), &page));
-  EXPECT_EQ(static_cast<uword>(0), page);
-}
-
-// The RX half is a copy-on-write remap of the source, so it must start out
-// reading identical to the source and writes must not propagate back.
-VM_UNIT_TEST_CASE(WrapperAllocator_RxHalfIsCopyOnWrite) {
-  const Layout l = Layout::fromTemplate<WrapperLayout<CPUToSimConfig>>();
-  WrapperAllocator allocator(l);
-
-  // Stand in for generated stub code with an ordinary RW allocation.
-  const intptr_t source_size = l.rx_mapping_size;
-  void* source = nullptr;
-  EXPECT_EQ(KERN_SUCCESS,
-            vm_allocate(mach_task_self(),
-                        reinterpret_cast<vm_address_t*>(&source),
-                        source_size, VM_FLAGS_ANYWHERE));
-  uint8_t* src = reinterpret_cast<uint8_t*>(source);
-  for (intptr_t i = 0; i < source_size; i++) {
-    src[i] = static_cast<uint8_t>(i & 0xff);
-  }
-
-  CodeRange range;
-  range.begin = reinterpret_cast<uword>(source);
-  range.end = range.begin + source_size;
-
-  uword page = 0;
-  EXPECT(allocator.AllocateWrapperPage(range, &page));
-  EXPECT(page != 0);
-
-  uint8_t* mapped = reinterpret_cast<uint8_t*>(page);
-  // Reads through the remap see the source bytes.
-  EXPECT_EQ(src[0], mapped[0]);
-  EXPECT_EQ(src[1234], mapped[1234]);
-  EXPECT_EQ(src[source_size - 1], mapped[source_size - 1]);
-
-  // The RW metadata half is writable and starts zeroed.
-  uword* metadata = reinterpret_cast<uword*>(page + l.rx_mapping_size);
-  EXPECT_EQ(static_cast<uword>(0), metadata[0]);
-  metadata[0] = static_cast<uword>(0xdeadbeef);
-  EXPECT_EQ(static_cast<uword>(0xdeadbeef), metadata[0]);
-
-  // THIS is the assertion that distinguishes copy-on-write from a shared
-  // mapping, and it is the only one here that does. Write *through the remap*,
-  // at an offset inside [0, rx_mapping_size), then prove the source did not
-  // change. Casting to int keeps a byte mismatch readable -- EXPECT_EQ on
-  // uint8_t renders values as characters.
-  const uint8_t before = src[1234];
-  mapped[1234] = static_cast<uint8_t>(before ^ 0xff);
-  EXPECT_EQ(static_cast<int>(before ^ 0xff), static_cast<int>(mapped[1234]));
-  EXPECT_EQ(static_cast<int>(before), static_cast<int>(src[1234]));
-
-  vm_deallocate(mach_task_self(), reinterpret_cast<vm_address_t>(source),
-                source_size);
-}
-
-// Allocates a stand-in stub range for tests that need a real mapped page.
-static CodeRange AllocateFakeStub(intptr_t size, void** out) {
-  void* p = nullptr;
-  EXPECT_EQ(KERN_SUCCESS,
-            vm_allocate(mach_task_self(), reinterpret_cast<vm_address_t*>(&p),
-                        size, VM_FLAGS_ANYWHERE));
-  *out = p;
-  CodeRange r;
-  r.begin = reinterpret_cast<uword>(p);
-  r.end = r.begin + size;
-  return r;
-}
-
-VM_UNIT_TEST_CASE(WrapperAllocator_WrapEntryPointStoresTargetOnly) {
-  const Layout l = Layout::fromTemplate<WrapperLayout<SimToCPUConfig>>();
-  WrapperAllocator allocator(l);
-
-  void* stub = nullptr;
-  const CodeRange range = AllocateFakeStub(l.rx_mapping_size, &stub);
-
-  const uword target = static_cast<uword>(0xcafef00d);
-  const uword wrapper = allocator.WrapEntryPoint(range, target);
-  EXPECT(wrapper != 0);
-
-  // The only effect is an 8-byte store into metadata.
-  EXPECT_EQ(target, allocator.TargetOfWrapper(wrapper));
-
-  vm_deallocate(mach_task_self(), reinterpret_cast<vm_address_t>(stub),
-                l.rx_mapping_size);
-}
-
-// Distinct targets must get distinct landing pads, advancing by exactly one
-// pad each time, and all within the first page until it is full.
+// Distinct allocations must get distinct landing pads, advancing by exactly one
+// pad each time.
 VM_UNIT_TEST_CASE(WrapperAllocator_HandsOutDistinctSequentialPads) {
-  const Layout l = Layout::fromTemplate<WrapperLayout<SimToCPUConfig>>();
+  const Layout l = TestLayout();
   WrapperAllocator allocator(l);
 
-  void* stub = nullptr;
-  const CodeRange range = AllocateFakeStub(l.rx_mapping_size, &stub);
-
-  const uword a = allocator.WrapEntryPoint(range, static_cast<uword>(0x1111));
-  const uword b = allocator.WrapEntryPoint(range, static_cast<uword>(0x2222));
-  const uword c = allocator.WrapEntryPoint(range, static_cast<uword>(0x3333));
+  const uword a = allocator.WrapperOfMetadata(allocator.AllocateMetadata());
+  const uword b = allocator.WrapperOfMetadata(allocator.AllocateMetadata());
+  const uword c = allocator.WrapperOfMetadata(allocator.AllocateMetadata());
 
   EXPECT_EQ(a + l.landing_pad_size, b);
   EXPECT_EQ(b + l.landing_pad_size, c);
-  EXPECT_EQ(static_cast<uword>(0x1111), allocator.TargetOfWrapper(a));
-  EXPECT_EQ(static_cast<uword>(0x2222), allocator.TargetOfWrapper(b));
-  EXPECT_EQ(static_cast<uword>(0x3333), allocator.TargetOfWrapper(c));
+}
 
-  vm_deallocate(mach_task_self(), reinterpret_cast<vm_address_t>(stub),
-                l.rx_mapping_size);
+// The target is read back through ContainsEntryPoint, which is the only reader
+// of the metadata we have. Storing into the slot is the caller's job -- theirs
+// has no WrapEntryPoint that does both.
+VM_UNIT_TEST_CASE(WrapperAllocator_ContainsEntryPointReportsStoredTarget) {
+  const Layout l = TestLayout();
+  WrapperAllocator allocator(l);
+
+  void* metadata = allocator.AllocateMetadata();
+  EXPECT(metadata != nullptr);
+  reinterpret_cast<Metadata*>(metadata)->target_entry_point =
+      static_cast<uword>(0xcafef00d);
+  const uword wrapper = allocator.WrapperOfMetadata(metadata);
+
+  uword target = 0;
+  EXPECT(allocator.ContainsEntryPoint(wrapper, &target));
+  EXPECT_EQ(static_cast<uword>(0xcafef00d), target);
+  // The out-parameter is optional.
+  EXPECT(allocator.ContainsEntryPoint(wrapper, nullptr));
+}
+
+VM_UNIT_TEST_CASE(WrapperAllocator_ContainsEntryPointBoundaries) {
+  const Layout l = TestLayout();
+  WrapperAllocator allocator(l);
+
+  void* metadata = allocator.AllocateMetadata();
+  EXPECT(metadata != nullptr);
+  const uword page = PageOf(l, metadata);
+  const uword first = page + ExpectedFirstWrapperOffset();
+  const uword last = first + (l.num_wrappers_per_page - 1) * l.landing_pad_size;
+
+  EXPECT(allocator.ContainsEntryPoint(first, nullptr));
+  EXPECT(allocator.ContainsEntryPoint(last, nullptr));
+  // One landing pad past the last is off the end, even though it still masks
+  // back to a page we own.
+  EXPECT(!allocator.ContainsEntryPoint(last + l.landing_pad_size, nullptr));
+  // A misaligned address inside the range is not an entry point.
+  EXPECT(!allocator.ContainsEntryPoint(first + 1, nullptr));
+  // Neither is an address on a page we did not allocate. Without the ownership
+  // check, masking alone would accept any address in the address space.
+  EXPECT(!allocator.ContainsEntryPoint(TestStubStart(), nullptr));
 }
 
 // Exhausting a page must roll onto a fresh one instead of running off the end.
 VM_UNIT_TEST_CASE(WrapperAllocator_RollsOntoANewPageWhenFull) {
-  const Layout l = Layout::fromTemplate<WrapperLayout<SimToCPUConfig>>();
+  const Layout l = TestLayout();
   WrapperAllocator allocator(l);
-
-  void* stub = nullptr;
-  const CodeRange range = AllocateFakeStub(l.rx_mapping_size, &stub);
 
   uword first = 0;
   uword last_on_first_page = 0;
   for (intptr_t i = 0; i < l.num_wrappers_per_page; i++) {
-    const uword w = allocator.WrapEntryPoint(range, static_cast<uword>(i + 1));
-    EXPECT(w != 0);
-    if (i == 0) first = w;
-    last_on_first_page = w;
+    void* metadata = allocator.AllocateMetadata();
+    EXPECT(metadata != nullptr);
+    const uword wrapper = allocator.WrapperOfMetadata(metadata);
+    if (i == 0) first = wrapper;
+    last_on_first_page = wrapper;
   }
   // The whole page was consumed, contiguously.
   EXPECT_EQ(first + (l.num_wrappers_per_page - 1) * l.landing_pad_size,
             last_on_first_page);
 
-  // One more must land on a different page. Comparing addresses would be
-  // flaky -- a fresh mapping can legitimately land adjacent to the old one --
-  // so compare the owning pages instead.
-  const uword overflow = allocator.WrapEntryPoint(range, static_cast<uword>(0x9999));
-  EXPECT(overflow != 0);
-  EXPECT(allocator.PageOfWrapper(overflow) != allocator.PageOfWrapper(first));
-  EXPECT_EQ(static_cast<uword>(0x9999), allocator.TargetOfWrapper(overflow));
+  void* overflow_metadata = allocator.AllocateMetadata();
+  EXPECT(overflow_metadata != nullptr);
+  const uword overflow = allocator.WrapperOfMetadata(overflow_metadata);
+  // Comparing addresses would be flaky -- a fresh mapping can legitimately land
+  // adjacent to the old one -- so compare the owning pages.
+  EXPECT(PageOf(l, reinterpret_cast<void*>(overflow)) !=
+         PageOf(l, reinterpret_cast<void*>(first)));
+  EXPECT(allocator.ContainsEntryPoint(overflow, nullptr));
+}
 
-  vm_deallocate(mach_task_self(), reinterpret_cast<vm_address_t>(stub),
-                l.rx_mapping_size);
+// True if a mapped region begins at exactly this address. mach_vm_region
+// reports the first region at or above the address it is given, so a freed
+// page makes it report the next one up instead, at a higher address.
+static bool RegionStartsAt(uword address) {
+  mach_vm_address_t addr = static_cast<mach_vm_address_t>(address);
+  mach_vm_size_t size = 0;
+  vm_region_basic_info_data_64_t info;
+  mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
+  mach_port_t object_name = MACH_PORT_NULL;
+  const kern_return_t kr =
+      mach_vm_region(mach_task_self(), &addr, &size, VM_REGION_BASIC_INFO_64,
+                     reinterpret_cast<vm_region_info_t>(&info), &count,
+                     &object_name);
+  return kr == KERN_SUCCESS && addr == static_cast<mach_vm_address_t>(address);
+}
+
+// Wrapper pages must be unmapped when the allocator dies. The two checks made
+// while the allocator is alive are a positive control: without them a query
+// that could never see any region would report "freed" for a leaked page and
+// this test would pass while the leak persisted.
+VM_UNIT_TEST_CASE(WrapperAllocator_FreesItsPagesOnDestruction) {
+  const Layout l = TestLayout();
+
+  uword page_a = 0;
+  uword page_b = 0;
+  {
+    WrapperAllocator allocator(l);
+
+    void* first = allocator.AllocateMetadata();
+    EXPECT(first != nullptr);
+    page_a = PageOf(l, first);
+
+    // Consume the rest of the first page so the next allocation maps a second.
+    for (intptr_t i = 1; i < l.num_wrappers_per_page; i++) {
+      EXPECT(allocator.AllocateMetadata() != nullptr);
+    }
+    void* second = allocator.AllocateMetadata();
+    EXPECT(second != nullptr);
+    page_b = PageOf(l, second);
+
+    EXPECT(page_a != page_b);
+    EXPECT(RegionStartsAt(page_a));
+    EXPECT(RegionStartsAt(page_b));
+  }
+
+  EXPECT(!RegionStartsAt(page_a));
+  EXPECT(!RegionStartsAt(page_b));
 }
 
 }  // namespace shorebird
