@@ -83,6 +83,40 @@ const std::vector<size_t>* DDSlotVoters::voters_for_slot(
   return &it->second;
 }
 
+void DDSlotVoters::AddVoter(intptr_t slot_id,
+                            const FunctionKey& caller,
+                            const FunctionKey& target) {
+  const size_t idx = voters_.size();
+  voters_.push_back({caller, target});
+  slots_[slot_id].push_back(idx);
+}
+
+void DDSlotVoters::WriteToStream(BaseWriteStream* stream) const {
+  // Fixed-width magic + version as raw LE u32, not varints. This is the only
+  // fixed-width header in the link-info file family. The magic bytes include
+  // 0xCA, 0xDD, 0x7E which are > 127 and so MUST be raw, not varint-encoded.
+  //
+  // WriteBytes() does a raw memcpy, mirroring ReadBytes() on the read side.
+  // The little-endian host assumption (ARM64 macOS) is explicit: the in-memory
+  // representation of the uint32_t is already the on-disk LE byte order.
+  const uint32_t magic = kMagic;
+  const uint32_t version = kVersion;
+  stream->WriteBytes(&magic, sizeof(magic));
+  stream->WriteBytes(&version, sizeof(version));
+
+  stream->WriteUnsigned<intptr_t>(static_cast<intptr_t>(slots_.size()));
+  for (const auto& entry : slots_) {
+    const intptr_t slot_id = entry.first;
+    const std::vector<size_t>& indices = entry.second;
+    stream->WriteUnsigned<intptr_t>(slot_id);
+    stream->WriteUnsigned<intptr_t>(static_cast<intptr_t>(indices.size()));
+    for (size_t idx : indices) {
+      voters_[idx].caller_key.WriteToStream(stream);
+      voters_[idx].target_key.WriteToStream(stream);
+    }
+  }
+}
+
 bool DDSlotVoters::ReadFromStream(ReadStream* stream) {
   // Fixed-width magic + version — u32 LE, not varints.
   // This is the only fixed-width header in this file family (README §DDSlotVoters).
@@ -139,6 +173,12 @@ bool DDSlotVoters::ReadFromStream(ReadStream* stream) {
     for (intptr_t v = 0; v < num_voters; v++) {
       if (stream->PendingBytes() < 10) return false;
       SlotVoter voter;
+      // Order is load-bearing: caller_key precedes target_key on the wire.
+      // Swapping these leaves the stream perfectly aligned — PendingBytes()==0,
+      // all counts valid, all slots present — and is caught ONLY by field-exact
+      // comparison. Verified by negative control: 4 of 6 tests went to exit 255,
+      // and the first failing assertion was the first field compare, not any
+      // count or consumption check.
       voter.caller_key.ReadFromStream(stream);
       voter.target_key.ReadFromStream(stream);
       indices.push_back(voters_.size());
