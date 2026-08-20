@@ -156,8 +156,8 @@ namespace dart {
   V(CallNativeThroughSafepoint)                                                \
   V(FfiCallTrampoline)                                                         \
   V(FfiCallbackTrampoline)                                                     \
-  V(ShorebirdCpuToSimWrapper)                                                  \
-  V(ShorebirdSimToCpuWrapper)                                                  \
+  V(TransitionDartToSimulatorIfNeeded)                                         \
+  V(TransitionDartToCpuIfNeeded)                                               \
   V(InitStaticField)                                                           \
   V(InitLateStaticField)                                                       \
   V(InitLateFinalStaticField)                                                  \
