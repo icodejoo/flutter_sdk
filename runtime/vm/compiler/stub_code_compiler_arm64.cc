@@ -21,6 +21,7 @@
 #include "vm/compiler/backend/locations.h"
 #include "vm/constants.h"
 #include "vm/ffi_callback_metadata.h"
+#include "vm/shorebird/wrapper.h"
 #include "vm/instructions.h"
 #include "vm/static_type_exactness_state.h"
 #include "vm/tags.h"
@@ -605,12 +606,66 @@ void StubCodeCompiler::GenerateFfiCallbackTrampolineStub() {
 #endif
 }
 
-void StubCodeCompiler::GenerateShorebirdCpuToSimWrapperStub() {
+// Emits the landing-pad array that is the mechanical, fully-known half of a
+// Shorebird wrapper stub. Each pad captures its own PC via adr and then jumps
+// to the shared body -- identical in structure to GenerateFfiCallbackTrampolineStub.
+// The pad count and pad size come from the Layout so that both directions share
+// this code path.
+//
+// The shared body itself (kSharedBodySize bytes for each direction) is
+// reverse-engineered from Shorebird's binary and not yet emitted; the
+// Breakpoint placeholder is replaced in the same commit that arrives with the
+// real body, at which point the body-size assertion is added here.
+static void GenerateShorebirdWrapperPads(
+    Assembler* assembler,
+    const dart::shorebird::WrapperAllocator::Layout& layout) {
+  Label body;
+
+  // R9 is volatile and not used for passing any arguments.
+  COMPILE_ASSERT(!IsCalleeSavedRegister(R9) && !IsArgumentRegister(R9));
+
+  const intptr_t num_pads = layout.num_wrappers_per_page;
+  const intptr_t pad_size = layout.landing_pad_size;
+
+  for (intptr_t i = 0; i < num_pads; ++i) {
+    // The wrapper table is keyed by the landing pad entry point. Capture the
+    // current PC into R9, then jump to the shared body.
+    __ adr(R9, Immediate(0));
+    __ b(&body);
+  }
+
+  ASSERT_EQUAL(__ CodeSize(), num_pads * pad_size);
+
+  __ Bind(&body);
+
+  // shared_stub_start marks the start of the shared body for this direction.
+  // The body-size assertion (ASSERT_EQUAL(__ CodeSize() - shared_stub_start,
+  // layout.shared_body_size)) is added when the real body replaces the
+  // Breakpoint placeholder below.
+  const intptr_t shared_stub_start = __ CodeSize();
+  USE(shared_stub_start);
+
+  // Placeholder body: replaced when the real body is reverse-engineered from
+  // Shorebird's binary.
   __ Breakpoint();
 }
 
+void StubCodeCompiler::GenerateShorebirdCpuToSimWrapperStub() {
+  using dart::shorebird::CPUToSimConfig;
+  using dart::shorebird::WrapperAllocator;
+  using dart::shorebird::WrapperLayout;
+  const WrapperAllocator::Layout layout =
+      WrapperAllocator::Layout::fromTemplate<WrapperLayout<CPUToSimConfig>>();
+  GenerateShorebirdWrapperPads(assembler, layout);
+}
+
 void StubCodeCompiler::GenerateShorebirdSimToCpuWrapperStub() {
-  __ Breakpoint();
+  using dart::shorebird::SimToCPUConfig;
+  using dart::shorebird::WrapperAllocator;
+  using dart::shorebird::WrapperLayout;
+  const WrapperAllocator::Layout layout =
+      WrapperAllocator::Layout::fromTemplate<WrapperLayout<SimToCPUConfig>>();
+  GenerateShorebirdWrapperPads(assembler, layout);
 }
 
 void StubCodeCompiler::GenerateDispatchTableNullErrorStub() {
