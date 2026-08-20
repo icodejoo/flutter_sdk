@@ -158,6 +158,8 @@ namespace dart {
   V(FfiCallTrampoline)                                                         \
   V(FfiCallbackTrampoline)                                                     \
   V(InterpretedFfiCallbackTrampoline)                                          \
+  V(ShorebirdCpuToSimWrapper)                                                  \
+  V(ShorebirdSimToCpuWrapper)                                                  \
   V(InitStaticField)                                                           \
   V(InitLateStaticField)                                                       \
   V(InitLateFinalStaticField)                                                  \
