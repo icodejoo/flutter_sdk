@@ -116,6 +116,11 @@ class WrapperAllocator {
   // landing-pad array, and correctly aligned to a pad boundary.
   bool ContainsEntryPoint(uword page, uword entry_point) const;
 
+  // Maps one wrapper page: the RX half is a copy-on-write remap of the stub's
+  // own code pages, the RW half is fresh zeroed metadata. Returns false and
+  // leaves *page untouched if the range is empty or the kernel refuses.
+  bool AllocateWrapperPage(const CodeRange& stub_code, uword* page);
+
   const Layout& layout() const { return layout_; }
 
  private:

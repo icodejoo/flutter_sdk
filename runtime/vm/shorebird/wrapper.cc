@@ -4,6 +4,9 @@
 
 #include "vm/shorebird/wrapper.h"
 
+#include <mach/mach.h>
+#include <mach/mach_vm.h>
+
 namespace dart {
 namespace shorebird {
 
@@ -62,6 +65,47 @@ bool WrapperAllocator::ContainsEntryPoint(uword page, uword entry_point) const {
   }
   return (delta / layout_.landing_pad_size) <
          static_cast<uword>(layout_.num_wrappers_per_page);
+}
+
+bool WrapperAllocator::AllocateWrapperPage(const CodeRange& stub_code,
+                                           uword* page) {
+  if (stub_code.size() <= 0) {
+    return false;
+  }
+
+  const mach_vm_size_t total =
+      static_cast<mach_vm_size_t>(layout_.rx_mapping_size) +
+      static_cast<mach_vm_size_t>(layout_.rw_mapping_size);
+
+  // Reserve both halves as one contiguous region so that the metadata half is
+  // always exactly rx_mapping_size above the wrapper half, which is the
+  // invariant MetadataForWrapper relies on.
+  mach_vm_address_t base = 0;
+  if (mach_vm_allocate(mach_task_self(), &base, total, VM_FLAGS_ANYWHERE) !=
+      KERN_SUCCESS) {
+    return false;
+  }
+
+  // Overwrite the RX half with a COW view of the stub's code. copy=TRUE is what
+  // makes this copy-on-write rather than shared, so per-page divergence stays
+  // local to this mapping.
+  mach_vm_address_t target = base;
+  vm_prot_t cur_prot = VM_PROT_NONE;
+  vm_prot_t max_prot = VM_PROT_NONE;
+  const kern_return_t kr = mach_vm_remap(
+      mach_task_self(), &target,
+      static_cast<mach_vm_size_t>(layout_.rx_mapping_size),
+      /*mask=*/0, VM_FLAGS_OVERWRITE, mach_task_self(),
+      static_cast<mach_vm_address_t>(stub_code.begin),
+      /*copy=*/TRUE, &cur_prot, &max_prot, VM_INHERIT_NONE);
+  if (kr != KERN_SUCCESS) {
+    mach_vm_deallocate(mach_task_self(), base, total);
+    return false;
+  }
+
+  wrapper_pages_.Add(static_cast<uword>(base));
+  *page = static_cast<uword>(base);
+  return true;
 }
 
 }  // namespace shorebird
