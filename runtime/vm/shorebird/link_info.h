@@ -5,10 +5,10 @@
 #ifndef RUNTIME_VM_SHOREBIRD_LINK_INFO_H_
 #define RUNTIME_VM_SHOREBIRD_LINK_INFO_H_
 
+#include <memory>
 #include <string>
 #include <vector>
 
-#include "vm/allocation.h"
 #include "vm/globals.h"
 
 namespace dart {
@@ -33,7 +33,20 @@ struct ClassInfo {
   std::string hash;
 };
 
-class ClassTableLinkInfo : public ZoneObject {
+// Deliberately NOT a ZoneObject. ShorebirdLinker holds these in
+// std::unique_ptr, and their own binary's mangled symbol shows the DEFAULT
+// deleter:
+//
+//   dart::ShorebirdLinker::InitializeWithClassTableLinkInfo(
+//       std::unique_ptr<dart::ClassTableLinkInfo,
+//                       std::default_delete<dart::ClassTableLinkInfo>>, ...)
+//
+// so their type is plain-heap allocated and really is `delete`d. A ZoneObject
+// cannot be: its operator new needs a current Zone (so it faults with no
+// isolate) and its operator delete is UNREACHABLE(), i.e. FATAL() in every
+// build mode -- not DEBUG-gated. Deriving from ZoneObject here would therefore
+// abort in Release and Product too, not merely in tests.
+class ClassTableLinkInfo {
  public:
   ClassTableLinkInfo(std::vector<ClassInfo> classes, intptr_t num_cids)
       : classes_(std::move(classes)), num_cids_(num_cids) {}
@@ -66,7 +79,8 @@ struct FieldInfo {
   std::string hash;
 };
 
-class FieldTableLinkInfo : public ZoneObject {
+// Not a ZoneObject -- see the note on ClassTableLinkInfo.
+class FieldTableLinkInfo {
  public:
   FieldTableLinkInfo(std::vector<FieldInfo> fields, intptr_t max_field_id)
       : fields_(std::move(fields)), max_field_id_(max_field_id) {}
@@ -90,7 +104,8 @@ struct SelectorRowInfo {
   std::vector<std::pair<intptr_t, intptr_t>> ranges;  // Interval begin/end, end exclusive
 };
 
-class DispatchTableLinkInfo : public ZoneObject {
+// Not a ZoneObject -- see the note on ClassTableLinkInfo.
+class DispatchTableLinkInfo {
  public:
   explicit DispatchTableLinkInfo(std::vector<SelectorRowInfo> selectors)
       : selectors_(std::move(selectors)) {}
@@ -117,10 +132,12 @@ void PrintDispatchTableLinkInfoIfRequested(
 bool WantsDispatchTableLinkInfo();
 
 // Walks the class table and computes the link info for the current isolate.
-ClassTableLinkInfo* GetClassTableLinkInfo(Thread* thread);
+// Heap-allocated (not Zone), so the caller owns it -- these types are no longer
+// ZoneObjects; see the note on ClassTableLinkInfo.
+std::unique_ptr<ClassTableLinkInfo> GetClassTableLinkInfo(Thread* thread);
 
 // Walks every library's classes (and their toplevel class) collecting fields.
-FieldTableLinkInfo* GetFieldTableLinkInfo(Thread* thread);
+std::unique_ptr<FieldTableLinkInfo> GetFieldTableLinkInfo(Thread* thread);
 
 // Honour the --print_*_link_info_to flags. No-op when none are set.
 void PrintClassTableLinkInfoIfRequested(Thread* thread);
