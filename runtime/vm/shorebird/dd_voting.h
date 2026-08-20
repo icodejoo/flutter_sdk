@@ -111,6 +111,21 @@ class DDSlotVoters {
   // On failure, leaves *this in a defined empty state.
   bool ReadFromStream(ReadStream* stream);
 
+  // Adds a (caller, target) voter for slot_id. Used by tests and by any future
+  // producer code. Records the voter in voters_ and adds its index to slots_.
+  void AddVoter(intptr_t slot_id,
+                const FunctionKey& caller,
+                const FunctionKey& target);
+
+  // Serialises to stream in the wire format (magic + version as raw u32 LE,
+  // then varints). This is the REAL encoder — round-trip tests must drive this
+  // rather than hand-assembling bytes, so that a writer/reader disagreement is
+  // caught instead of being masked by the test carrying its own copy of the
+  // format. Format cross-checked against
+  // spikes/shorebird_linkinfo_oracle/write_dd_slot_voters.py, whose output
+  // their gen_snapshot accepts.
+  void WriteToStream(BaseWriteStream* stream) const;
+
   // Number of distinct slot ids recorded.
   size_t slot_count() const { return slots_.size(); }
 
