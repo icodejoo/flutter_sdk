@@ -285,15 +285,25 @@ FunctionKey DDSlotResolution::KeyForSlot(long slot) const {
   return it != slot_to_key_.end() ? it->second : FunctionKey{0, 0, 0, 0, 0};
 }
 
+// TEST-ONLY / DIAGNOSTIC. NOT PART OF THE REPRODUCED INTERFACE.
+//
+// This accessor has NO counterpart in their binary: their symbol table exports
+// only SetSlotOwner and the destructor, so they never expose a reverse lookup.
+// It exists here for exactly one reason -- it is the only way to verify that
+// SetSlotOwner writes owner_to_slot_ at all, and an unverified write is a worse
+// problem than a documented sharp edge. Do not mistake it for reproduction
+// surface, and do not add production callers.
+//
 // WARNING: may return a STALE slot. owner_to_slot_ is never pruned (see the
 // analysis above SetSlotOwner), so if `owner` previously owned a slot that has
 // since been reassigned, this returns that old slot id. A non-negative result
 // therefore means "this owner was recorded against this slot at some point",
 // NOT "this owner currently owns this slot".
 //
-// This accessor has no counterpart in their binary -- it exists for tests and
-// diagnostics. Before using it from production code, confirm against
-// slot_to_owner_ (OwnerForSlot(result) == owner) or prune on write.
+// If Slice 2b turns out to need a genuine reverse lookup, align with whatever
+// THEIR code actually does at that point -- do not build on this accessor's
+// semantics. Before any production use, confirm against slot_to_owner_
+// (OwnerForSlot(result) == owner) or prune on write.
 long DDSlotResolution::SlotForOwner(uword owner) const {
   auto it = owner_to_slot_.find(owner);
   return it != owner_to_slot_.end() ? it->second : -1L;
