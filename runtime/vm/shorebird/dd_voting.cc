@@ -210,14 +210,63 @@ bool DDSlotMapping::ReadFromStream(ReadStream* /* stream */) {
 // DDSlotResolution
 // ===========================================================================
 
+// STALE owner_to_slot_ ENTRIES: faithful reproduction, deliberately.
+//
+// Their SetSlotOwner performs three stores and no erase. So when slot A's owner
+// changes from X to Y, owner_to_slot_[X] keeps claiming A even though X no
+// longer owns it. The same applies if two slots ever share one owner: the
+// reverse map holds only the last writer.
+//
+// We reproduce this rather than "fixing" it, on the following evidence:
+//
+//  1. Their symbol table exports exactly TWO DDSlotResolution methods --
+//     SetSlotOwner (0x1001a10a4) and ~DDSlotResolution (0x1001a21d0). There is
+//     no accessor of any kind, so every read is inlined into ResolveDDSlots.
+//  2. The only observed content read of the object in the production
+//     consumption pass is `ldr x23,[x26,#0x50]` then `[x23,#0x18]` -- offset
+//     0x18 within the FIRST map, i.e. slot_to_owner_.size() on the libc++
+//     __hash_table layout (0x00 bucket_list, 0x08 bucket_count, 0x10 head node,
+//     0x18 size, 0x20 load_factor). That is slot_to_owner_, not owner_to_slot_.
+//  3. All three documented algorithm phases read something else: the plurality
+//     vote uses a separate FunctionKey -> vector<uword> index; carry-over/rescue
+//     re-looks-up the FunctionKey from slot_to_key_; the verify-only path asks
+//     whether the previous resolution already owns a slot, which is the
+//     slot -> owner direction.
+//  4. The only other access to +0x28 (owner_to_slot_) is in the destructor's
+//     node-freeing traversal.
+//
+// Conclusion: at this stage of the reproduction, owner_to_slot_ is WRITE-ONLY
+// bookkeeping. No read of its contents exists in their binary, so the stale
+// entry is inert there and cannot change any output.
+//
+// Contrast with load_obfuscation_map, where this project deliberately did NOT
+// reproduce a Shorebird bug: there, their bug (re-issuing already-taken
+// renames) demonstrably corrupted output. The test for divergence is "can we
+// show it is harmful", and here we can show the opposite -- it is unreachable.
+// Erasing would also cost a lookup+erase per call in ResolveDDSlots' hot path
+// for no observable benefit, and would put our container state out of step with
+// theirs in a way that a future comparison could not explain.
+//
+// The residual risk is confined to OUR OWN SlotForOwner() accessor, which does
+// not exist in their binary; see the warning on it below. Revisit if Slice 2b
+// finds a genuine reverse-direction consumer.
 void DDSlotResolution::SetSlotOwner(long slot,
                                     uword owner,
                                     const FunctionKey& key) {
   // Overwrite-on-collision: if a slot already has a winner from a previous
   // call, this replaces it. The actual collision logic (verify-only path) is
   // in ResolveDDSlots, which decides whether to call SetSlotOwner at all.
+  //
+  // `owner` is a raw FunctionPtr for real functions but a raw CodePtr for
+  // allocation stubs -- a genuine asymmetry, not a misread. Both are uword, so
+  // nothing here can validate which one arrived.
+  // All three stores are load-bearing and independently pinned. Verified by
+  // negative control: dropping the slot_to_key_ store fails 4 tests (and only
+  // on key-field assertions -- slot_count, OwnerForSlot, SlotForOwner and
+  // max_slot all still pass), and dropping the owner_to_slot_ store fails 5
+  // (only on SlotForOwner assertions).
   slot_to_owner_[slot] = owner;
-  owner_to_slot_[owner] = slot;
+  owner_to_slot_[owner] = slot;  // no erase of any prior owner: see above
   slot_to_key_[slot] = key;
   if (slot > max_slot_) max_slot_ = slot;
 }
@@ -236,6 +285,15 @@ FunctionKey DDSlotResolution::KeyForSlot(long slot) const {
   return it != slot_to_key_.end() ? it->second : FunctionKey{0, 0, 0, 0, 0};
 }
 
+// WARNING: may return a STALE slot. owner_to_slot_ is never pruned (see the
+// analysis above SetSlotOwner), so if `owner` previously owned a slot that has
+// since been reassigned, this returns that old slot id. A non-negative result
+// therefore means "this owner was recorded against this slot at some point",
+// NOT "this owner currently owns this slot".
+//
+// This accessor has no counterpart in their binary -- it exists for tests and
+// diagnostics. Before using it from production code, confirm against
+// slot_to_owner_ (OwnerForSlot(result) == owner) or prune on write.
 long DDSlotResolution::SlotForOwner(uword owner) const {
   auto it = owner_to_slot_.find(owner);
   return it != owner_to_slot_.end() ? it->second : -1L;
