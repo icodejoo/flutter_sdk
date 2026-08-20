@@ -154,6 +154,11 @@ class Simulator {
 
   void JumpToFrame(uword pc, uword sp, uword fp, Thread* thread);
 
+  // The log-string name their DecodeSimulatorToNativeTransition pairs with each
+  // brk imm16 in the Sim -> CPU hypercall block, or nullptr for anything
+  // outside it. Public so a test can assert the block stays contiguous.
+  static const char* NameOfSimToCpuHypercall(int32_t imm16);
+
  private:
   // Known bad pc value to ensure that the simulator does not execute
   // without being properly setup.
@@ -284,6 +289,13 @@ class Simulator {
 
   void DoRedirectedCall(Instr* instr);
   void DoRedirectedFfiCall(Instr* instr);
+
+  // Shorebird's Simulator -> CPU hypercall block: a brk whose imm16 falls in
+  // [Instr::kFirstSimToCpuHypercallCode, Instr::kLastSimToCpuHypercallCode].
+  // The name and signature are theirs, observed in gen_snapshot_arm64
+  // (WRAPPER_STUBS.md 7.3); the body is ours. Returns false if `instr` is an
+  // ordinary brk, which then falls through to the debugger as before.
+  bool DecodeSimulatorToNativeTransition(Instr* instr);
 
   // Decode instructions.
   void InstructionDecode(Instr* instr);

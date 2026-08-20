@@ -60,5 +60,59 @@ ISOLATE_UNIT_TEST_CASE(ShorebirdSimToCpu_BasicCall) {
   sim->SetLinkedFunction(target, 0);
 }
 
+// Test: brk #kRunDartOnCPUCode leaves the Simulator and runs the target in R16,
+// which is how Shorebird's Sim->CPU wrapper body reaches the CPU. Unlike the
+// BLR intercept above this needs no link table -- the target is whatever the
+// wrapper's metadata put in x16.
+ISOLATE_UNIT_TEST_CASE(ShorebirdSimToCpu_RunDartOnCpuHypercall) {
+  Simulator* sim = Simulator::Current();
+  const uword target = reinterpret_cast<uword>(&ShorebirdTestNativeDoubler);
+
+  std::unique_ptr<VirtualMemory> mem(
+      VirtualMemory::Allocate(4096, false, false, "hypercalltest"));
+  ASSERT(mem != nullptr);
+  uint32_t* code = reinterpret_cast<uint32_t*>(mem->address());
+  const uint64_t addr = static_cast<uint64_t>(target);
+  // movz x0, #21; then x16 = target, exactly as the wrapper body leaves it.
+  code[0] = 0xD2800000u | (21u << 5);                       // movz x0, #21
+  code[1] = 0xD2800010u | ((addr & 0xFFFF) << 5);           // movz x16, lo16
+  code[2] = 0xF2A00010u | (((addr >> 16) & 0xFFFF) << 5);   // movk x16, [31:16]
+  code[3] = 0xF2C00010u | (((addr >> 32) & 0xFFFF) << 5);   // movk x16, [47:32]
+  code[4] = 0xF2E00010u | (((addr >> 48) & 0xFFFF) << 5);   // movk x16, [63:48]
+  code[5] = BRK | (Instr::kRunDartOnCPUCode << kImm16Shift);
+  // Unreachable, and the test depends on that: the hypercall continues from LR,
+  // which is the tail transfer `br x16` would have made, so it never falls
+  // through to the next instruction. Poisoning x0 here rather than putting a
+  // bare ret means a fallthrough shows up as 99 instead of silently returning
+  // the right answer for the wrong reason.
+  code[6] = 0xD2800000u | (99u << 5);                       // movz x0, #99
+  code[7] = 0xD65F03C0u;                                    // ret
+  mem->Protect(VirtualMemory::kReadExecute);
+
+  const int64_t result = sim->Call(
+      static_cast<int64_t>(reinterpret_cast<uword>(code)), 0, 0, 0, 0);
+  EXPECT_EQ(42, result);  // ShorebirdTestNativeDoubler(21) = 42, not 99
+}
+
+// The nine imm16 values and their names are read out of their binary, so a
+// typo in the block is worth catching -- the range has to stay contiguous and
+// every value in it has to name itself.
+ISOLATE_UNIT_TEST_CASE(ShorebirdSimToCpu_HypercallBlockIsContiguous) {
+  EXPECT_EQ(0xb128, Instr::kFirstSimToCpuHypercallCode);
+  EXPECT_EQ(0xb130, Instr::kLastSimToCpuHypercallCode);
+  EXPECT_EQ(0xb12d, Instr::kRunDartOnCPUCode);
+  for (int32_t imm = Instr::kFirstSimToCpuHypercallCode;
+       imm <= Instr::kLastSimToCpuHypercallCode; imm++) {
+    EXPECT(Simulator::NameOfSimToCpuHypercall(imm) != nullptr);
+  }
+  // Just outside the block on either side, and Dart's own brk code, must not be
+  // mistaken for hypercalls.
+  EXPECT(Simulator::NameOfSimToCpuHypercall(
+             Instr::kFirstSimToCpuHypercallCode - 1) == nullptr);
+  EXPECT(Simulator::NameOfSimToCpuHypercall(
+             Instr::kLastSimToCpuHypercallCode + 1) == nullptr);
+  EXPECT(Simulator::NameOfSimToCpuHypercall(Instr::kBreakPointCode) == nullptr);
+}
+
 }  // namespace dart
 #endif  // TARGET_ARCH_ARM64 && DART_INCLUDE_SIMULATOR

@@ -1953,6 +1953,107 @@ void Simulator::DoRedirectedFfiCall(Instr* instr) {
 #endif
 }
 
+const char* Simulator::NameOfSimToCpuHypercall(int32_t imm16) {
+  // The strings are the ones their DecodeSimulatorToNativeTransition pairs with
+  // each imm16 -- they are in their binary, next to
+  // "[%s] Calling %s at 0x%llx on the CPU".
+  switch (imm16) {
+    case Instr::kCallNativeThroughSafepointOnCPUCode:
+      return "CallNativeThroughSafepointOnCPUCode";
+    case Instr::kCallFFIOnCPUCode:
+      return "CallFFIOnCPUCode";
+    case Instr::kCallLeafRuntimeOnCPUCode:
+      return "CallLeafRuntimeOnCPUCode";
+    case Instr::kCallAutoScopeNativeOnCPUCode:
+      return "CallAutoScopeNativeOnCPUCode";
+    case Instr::kCallNoScopeNativeOnCPUCode:
+      return "CallNoScopeNativeOnCPUCode";
+    case Instr::kRunDartOnCPUCode:
+      return "RunDartOnCPUCode";
+    case Instr::kCallRuntimeOnCPUCode:
+      return "CallRuntimeOnCPUCode";
+    case Instr::kCallBootstrapNativeOnCPUCode:
+      return "CallBootstrapNativeOnCPUCode";
+    case Instr::kResumeDartOnCPUCode:
+      return "ResumeDartOnCPUCode";
+    default:
+      return nullptr;
+  }
+}
+
+// Shorebird reaches the CPU from inside the Simulator through a brk rather than
+// a call: their Sim->CPU wrapper's shared body ends with
+//
+//   ldr x17, [THR, #is_simulating_] ; cbz x17, +8 ; brk #0xb12d ; br x16
+//
+// so when the flag says "still interpreting", the brk hands the target -- which
+// instruction 2 of that body has already loaded into x16 -- back to the
+// simulator, and when it says "already on the CPU" the br takes it directly.
+// Both arms therefore agree that the target lives in R16.
+//
+// Of the nine imm16 values in their block only kRunDartOnCPUCode is implemented
+// here; see the constants in constants_arm64.h for why.
+bool Simulator::DecodeSimulatorToNativeTransition(Instr* instr) {
+  const int32_t imm = instr->Imm16Field();
+  if (imm < Instr::kFirstSimToCpuHypercallCode ||
+      imm > Instr::kLastSimToCpuHypercallCode) {
+    return false;
+  }
+  const char* name = NameOfSimToCpuHypercall(imm);
+  if (imm != Instr::kRunDartOnCPUCode) {
+    FATAL("Simulator->CPU hypercall %s (brk #0x%x) is not implemented", name,
+          imm);
+  }
+
+#if defined(__aarch64__)
+  const uword target = static_cast<uword>(get_register(R16));
+  if (target == 0) {
+    FATAL("%s with a null target in R16", name);
+  }
+
+  // Their handler does not advance the simulated PC for this arm, which is what
+  // makes `br x16` at the end of the body unreachable as a fallthrough. We
+  // emulate the tail transfer the br would have made: call the target natively,
+  // then continue simulating from LR, which is where the br's target would have
+  // returned to anyway since br leaves LR alone.
+  //
+  // This reuses A2/A5's escape (InvokeWithTHR + SimulatorSetjmpBuffer) rather
+  // than adding a second mechanism. THR comes from Thread::Current() for the
+  // same reason it does there: during startup the simulated x26 still holds an
+  // icount value.
+  const int64_t a0 = get_register(R0), a1 = get_register(R1);
+  const int64_t a2 = get_register(R2), a3 = get_register(R3);
+  const int64_t a4 = get_register(R4), a5 = get_register(R5);
+  const int64_t a6 = get_register(R6), a7 = get_register(R7);
+  Thread* current_thr = Thread::Current();
+  const int64_t thr_val = (current_thr != nullptr)
+                              ? reinterpret_cast<int64_t>(current_thr)
+                              : get_register(THR);
+  const int64_t pp_val = get_register(PP);
+  const int64_t return_pc = get_register(LR);
+
+  set_pc(return_pc);
+  memory_.FlushAll();
+  {
+    SimulatorSetjmpBuffer buffer(this);
+    if (!setjmp(buffer.buffer_)) {
+      const int64_t result =
+          InvokeWithTHR(target, static_cast<uword>(thr_val),
+                        static_cast<uword>(pp_val), a0, a1, a2, a3, a4, a5, a6,
+                        a7);
+      set_register(instr, R0, result);
+    }
+    // else: a Dart exception was thrown out of the target; JumpToFrame has
+    // already moved PC/SP/FP to the handler.
+  }
+  return true;
+#else
+  // gen_snapshot cross-compiles this file for x86_64, where there is no way to
+  // enter arm64 code natively.
+  FATAL("%s needs an arm64 host", name);
+#endif  // defined(__aarch64__)
+}
+
 struct CallbackContext {
   uword integer_arguments[8];
   uword double_arguments[8];
@@ -2078,6 +2179,11 @@ void Simulator::DecodeExceptionGen(Instr* instr) {
   } else if ((instr->Bits(0, 2) == 0) && (instr->Bits(2, 3) == 0) &&
              (instr->Bits(21, 3) == 1)) {
     // Format(instr, "brk 'imm16");
+    // Shorebird's Sim->CPU hypercalls are brk, not hlt, so they have to be
+    // filtered out before an ordinary brk drops into the debugger.
+    if (DecodeSimulatorToNativeTransition(instr)) {
+      return;
+    }
     SimulatorDebugger dbg(this);
     int32_t imm = instr->Imm16Field();
     char buffer[32];
