@@ -49,11 +49,11 @@ ISOLATE_UNIT_TEST_CASE(StubCode_ShorebirdWrappersExist) {
   EXPECT(StubCode::TransitionDartToCpuIfNeeded().Size() > 0);
 }
 
-// Size of the placeholder shared body: one Breakpoint instruction. The real bodies
-// are 272 and 28 bytes and get reverse-engineered from Shorebird's binary later;
-// asserting the placeholder size exactly means this test breaks loudly the moment a
-// real body lands, which is what should happen -- the assertion has to be updated in
-// the same change that makes it wrong.
+// Size of the placeholder shared body: one Breakpoint instruction. Only CPU->Sim
+// still uses it -- its 272-byte body is Phase D. Asserting the placeholder size
+// exactly means this breaks loudly the moment that body lands, which is what
+// should happen: the assertion has to be updated in the same change that makes
+// it wrong. Sim->CPU no longer uses it and is checked against their real 28.
 static constexpr intptr_t kPlaceholderBodySize = Instr::kInstrSize;
 
 // The landing pad array is the half we can reproduce exactly today: their pad count
@@ -73,9 +73,50 @@ ISOLATE_UNIT_TEST_CASE(StubCode_ShorebirdWrapperPadArraysAreExact) {
   EXPECT_EQ(static_cast<intptr_t>(2044), sim_to_cpu.num_wrappers_per_page);
   EXPECT_EQ(static_cast<intptr_t>(16352),
             sim_to_cpu.num_wrappers_per_page * sim_to_cpu.landing_pad_size);
+  // Sim->CPU carries their real body now, so the whole stub is pinned to their
+  // number: 2044 pads plus the 28 bytes their kSharedBodySize reports. The seven
+  // instructions have to assemble to exactly that or this fails.
+  EXPECT_EQ(static_cast<intptr_t>(28), sim_to_cpu.shared_body_size);
   EXPECT_EQ(sim_to_cpu.num_wrappers_per_page * sim_to_cpu.landing_pad_size +
-                kPlaceholderBodySize,
+                sim_to_cpu.shared_body_size,
             static_cast<intptr_t>(StubCode::TransitionDartToCpuIfNeeded().Size()));
+}
+
+// The seven words of the Sim->CPU shared body, transcribed instruction by
+// instruction from their stub at 0x10046c5f0 (WRAPPER_STUBS.md section 7.1).
+//
+// The size assertion alone cannot see a wrong register or a wrong opcode -- pad
+// register R9-vs-IP0 and the stub names both slipped past size checks earlier in
+// this work -- so the bytes themselves are compared. Six of the seven are
+// position independent and must equal theirs exactly. The fourth encodes
+// Thread::is_simulating_'s offset, which is 0x8d8 for them and larger here
+// because our field is appended, so it is checked by re-deriving the encoding
+// rather than by equality.
+ISOLATE_UNIT_TEST_CASE(StubCode_ShorebirdSimToCpuBodyMatchesTheirBytes) {
+  using Layout = WrapperAllocator::Layout;
+  const Layout l = Layout::fromTemplate<WrapperLayout<SimToCPUConfig>>();
+  const uword body_start = StubCode::TransitionDartToCpuIfNeeded().EntryPoint() +
+                           l.num_wrappers_per_page * l.landing_pad_size;
+  const uint32_t* w = reinterpret_cast<const uint32_t*>(body_start);
+
+  EXPECT_EQ(0xd2900011u, w[0]);  // mov  x17, #0x8000
+  EXPECT_EQ(0x8b110210u, w[1]);  // add  x16, x16, x17
+  EXPECT_EQ(0xf9400210u, w[2]);  // ldr  x16, [x16]
+
+  // ldr x17, [THR, #off]: 64-bit scaled unsigned immediate, so imm12 = off / 8.
+  // Theirs is 0xf9446f51, which is this expression with off = 0x8d8.
+  const uint32_t expected_ldr =
+      0xf9400000u |
+      (static_cast<uint32_t>(Thread::is_simulating_offset() / 8) << 10) |
+      (static_cast<uint32_t>(THR) << 5) | 17u;
+  EXPECT_EQ(expected_ldr, w[3]);
+  EXPECT_EQ(0xf9446f51u,
+            0xf9400000u | (uint32_t{0x8d8} / 8 << 10) |
+                (static_cast<uint32_t>(THR) << 5) | 17u);
+
+  EXPECT_EQ(0xb4000051u, w[4]);  // cbz  x17, +8
+  EXPECT_EQ(0xd43625a0u, w[5]);  // brk  #0xb12d
+  EXPECT_EQ(0xd61f0200u, w[6]);  // br   x16
 }
 
 // The Sim->CPU config must report the real stub, not the empty range that stood in while
