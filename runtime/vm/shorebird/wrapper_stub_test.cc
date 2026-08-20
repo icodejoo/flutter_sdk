@@ -48,5 +48,29 @@ ISOLATE_UNIT_TEST_CASE(StubCode_ShorebirdWrapperPadArraysAreExact) {
             static_cast<intptr_t>(StubCode::TransitionDartToCpuIfNeeded().Size()));
 }
 
+// The Sim->CPU config must report the real stub, not the empty range that stood in while
+// no stub existed. With a real range, EnsureStubPage maps a page and AllocateMetadata can
+// hand out a pad. This is also what puts a live reference from wrapper.cc into StubCode,
+// which is what stops the linker discarding wrapper.cc entirely.
+ISOLATE_UNIT_TEST_CASE(WrapperAllocator_UsesTheRealSimToCpuStub) {
+  using Layout = WrapperAllocator::Layout;
+  const Layout l = Layout::fromTemplate<WrapperLayout<SimToCPUConfig>>();
+
+  uword code_start = 0;
+  uword code_end = 0;
+  l.get_stub_code_range(code_start, code_end);
+  EXPECT(code_start != 0);
+  EXPECT_EQ(StubCode::TransitionDartToCpuIfNeeded().EntryPoint(), code_start);
+  EXPECT_EQ(static_cast<uword>(StubCode::TransitionDartToCpuIfNeeded().Size()),
+            l.CodeSize());
+
+  WrapperAllocator allocator(l);
+  void* metadata = allocator.AllocateMetadata();
+  EXPECT(metadata != nullptr);
+  const uword wrapper = allocator.WrapperOfMetadata(metadata);
+  uword target = 0;
+  EXPECT(allocator.ContainsEntryPoint(wrapper, &target));
+}
+
 }  // namespace shorebird
 }  // namespace dart

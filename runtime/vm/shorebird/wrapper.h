@@ -200,6 +200,15 @@ class WrapperAllocator {
   DISALLOW_COPY_AND_ASSIGN(WrapperAllocator);
 };
 
+// Called once from StubCode::Init() after InitializationDone(). Queries the
+// Sim→CPU stub's code range to verify it is reachable and to create a live
+// reference from stub_code.cc into wrapper.cc. Without this call the linker's
+// -dead_strip pass removes wrapper.cc from gen_snapshot because nothing else
+// in the product call graph touches it. The body is a no-op while the real
+// Sim→CPU shared body is still a breakpoint placeholder; the call becomes
+// meaningful once the real body lands.
+void InitSimToCpuWrapperPage();
+
 }  // namespace shorebird
 }  // namespace dart
 
