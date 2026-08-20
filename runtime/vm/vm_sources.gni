@@ -310,6 +310,8 @@ vm_sources = [
   "shorebird/link_info.h",
   "shorebird/wrapper.cc",
   "shorebird/wrapper.h",
+  "shorebird/dd_voting.cc",
+  "shorebird/dd_voting.h",
   "shorebird/linker.cc",
   "shorebird/linker.h",
   "simulator_memory.h",
@@ -402,6 +404,7 @@ vm_sources_tests = [
   "sim_transition_test.cc",
   "shorebird/wrapper_test.cc",
   "shorebird/linker_test.cc",
+  "shorebird/dd_voting_test.cc",
   "shorebird_cpu_to_sim_test.cc",
   "shorebird_sim_to_cpu_test.cc",
   # flutter_hot_patcher B2
