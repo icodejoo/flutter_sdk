@@ -188,5 +188,91 @@ VM_UNIT_TEST_CASE(WrapperAllocator_RxHalfIsCopyOnWrite) {
                 source_size);
 }
 
+// Allocates a stand-in stub range for tests that need a real mapped page.
+static CodeRange AllocateFakeStub(intptr_t size, void** out) {
+  void* p = nullptr;
+  EXPECT_EQ(KERN_SUCCESS,
+            vm_allocate(mach_task_self(), reinterpret_cast<vm_address_t*>(&p),
+                        size, VM_FLAGS_ANYWHERE));
+  *out = p;
+  CodeRange r;
+  r.begin = reinterpret_cast<uword>(p);
+  r.end = r.begin + size;
+  return r;
+}
+
+VM_UNIT_TEST_CASE(WrapperAllocator_WrapEntryPointStoresTargetOnly) {
+  const Layout l = Layout::fromTemplate<WrapperLayout<SimToCPUConfig>>();
+  WrapperAllocator allocator(l);
+
+  void* stub = nullptr;
+  const CodeRange range = AllocateFakeStub(l.rx_mapping_size, &stub);
+
+  const uword target = static_cast<uword>(0xcafef00d);
+  const uword wrapper = allocator.WrapEntryPoint(range, target);
+  EXPECT(wrapper != 0);
+
+  // The only effect is an 8-byte store into metadata.
+  EXPECT_EQ(target, allocator.TargetOfWrapper(wrapper));
+
+  vm_deallocate(mach_task_self(), reinterpret_cast<vm_address_t>(stub),
+                l.rx_mapping_size);
+}
+
+// Distinct targets must get distinct landing pads, advancing by exactly one
+// pad each time, and all within the first page until it is full.
+VM_UNIT_TEST_CASE(WrapperAllocator_HandsOutDistinctSequentialPads) {
+  const Layout l = Layout::fromTemplate<WrapperLayout<SimToCPUConfig>>();
+  WrapperAllocator allocator(l);
+
+  void* stub = nullptr;
+  const CodeRange range = AllocateFakeStub(l.rx_mapping_size, &stub);
+
+  const uword a = allocator.WrapEntryPoint(range, static_cast<uword>(0x1111));
+  const uword b = allocator.WrapEntryPoint(range, static_cast<uword>(0x2222));
+  const uword c = allocator.WrapEntryPoint(range, static_cast<uword>(0x3333));
+
+  EXPECT_EQ(a + l.landing_pad_size, b);
+  EXPECT_EQ(b + l.landing_pad_size, c);
+  EXPECT_EQ(static_cast<uword>(0x1111), allocator.TargetOfWrapper(a));
+  EXPECT_EQ(static_cast<uword>(0x2222), allocator.TargetOfWrapper(b));
+  EXPECT_EQ(static_cast<uword>(0x3333), allocator.TargetOfWrapper(c));
+
+  vm_deallocate(mach_task_self(), reinterpret_cast<vm_address_t>(stub),
+                l.rx_mapping_size);
+}
+
+// Exhausting a page must roll onto a fresh one instead of running off the end.
+VM_UNIT_TEST_CASE(WrapperAllocator_RollsOntoANewPageWhenFull) {
+  const Layout l = Layout::fromTemplate<WrapperLayout<SimToCPUConfig>>();
+  WrapperAllocator allocator(l);
+
+  void* stub = nullptr;
+  const CodeRange range = AllocateFakeStub(l.rx_mapping_size, &stub);
+
+  uword first = 0;
+  uword last_on_first_page = 0;
+  for (intptr_t i = 0; i < l.num_wrappers_per_page; i++) {
+    const uword w = allocator.WrapEntryPoint(range, static_cast<uword>(i + 1));
+    EXPECT(w != 0);
+    if (i == 0) first = w;
+    last_on_first_page = w;
+  }
+  // The whole page was consumed, contiguously.
+  EXPECT_EQ(first + (l.num_wrappers_per_page - 1) * l.landing_pad_size,
+            last_on_first_page);
+
+  // One more must land on a different page. Comparing addresses would be
+  // flaky -- a fresh mapping can legitimately land adjacent to the old one --
+  // so compare the owning pages instead.
+  const uword overflow = allocator.WrapEntryPoint(range, static_cast<uword>(0x9999));
+  EXPECT(overflow != 0);
+  EXPECT(allocator.PageOfWrapper(overflow) != allocator.PageOfWrapper(first));
+  EXPECT_EQ(static_cast<uword>(0x9999), allocator.TargetOfWrapper(overflow));
+
+  vm_deallocate(mach_task_self(), reinterpret_cast<vm_address_t>(stub),
+                l.rx_mapping_size);
+}
+
 }  // namespace shorebird
 }  // namespace dart

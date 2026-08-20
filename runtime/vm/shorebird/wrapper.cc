@@ -108,5 +108,53 @@ bool WrapperAllocator::AllocateWrapperPage(const CodeRange& stub_code,
   return true;
 }
 
+uword WrapperAllocator::EnsureNextWrapperEntry(const CodeRange& stub_code) {
+  if (wrappers_left_in_current_page_ <= 0) {
+    uword page = 0;
+    if (!AllocateWrapperPage(stub_code, &page)) {
+      return 0;
+    }
+    // AllocateWrapperPage appended the page, so CurrentPage() is now it.
+    wrappers_left_in_current_page_ = layout_.num_wrappers_per_page;
+  }
+  const intptr_t index =
+      layout_.num_wrappers_per_page - wrappers_left_in_current_page_;
+  wrappers_left_in_current_page_--;
+  return CurrentPage() + offset_of_first_wrapper_in_page_ +
+         index * layout_.landing_pad_size;
+}
+
+uword WrapperAllocator::WrapEntryPoint(const CodeRange& stub_code,
+                                       uword target) {
+  const uword wrapper = EnsureNextWrapperEntry(stub_code);
+  if (wrapper == 0) {
+    return 0;
+  }
+  // The only runtime write. No instructions are emitted here -- the landing pad
+  // and shared body were generated at build time and arrived via the COW remap.
+  Metadata* metadata =
+      reinterpret_cast<Metadata*>(MetadataForWrapper(CurrentPage(), wrapper));
+  metadata->target_entry_point = target;
+  return wrapper;
+}
+
+uword WrapperAllocator::PageOfWrapper(uword wrapper) const {
+  for (intptr_t i = 0; i < wrapper_pages_.length(); i++) {
+    if (ContainsEntryPoint(wrapper_pages_[i], wrapper)) {
+      return wrapper_pages_[i];
+    }
+  }
+  return 0;
+}
+
+uword WrapperAllocator::TargetOfWrapper(uword wrapper) const {
+  const uword page = PageOfWrapper(wrapper);
+  if (page == 0) {
+    return 0;
+  }
+  return reinterpret_cast<Metadata*>(MetadataForWrapper(page, wrapper))
+      ->target_entry_point;
+}
+
 }  // namespace shorebird
 }  // namespace dart

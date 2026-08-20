@@ -121,9 +121,32 @@ class WrapperAllocator {
   // leaves *page untouched if the range is empty or the kernel refuses.
   bool AllocateWrapperPage(const CodeRange& stub_code, uword* page);
 
+  // Reserves the next landing pad and stores target into its metadata.
+  // Returns the wrapper entry point, or 0 if a page could not be mapped.
+  uword WrapEntryPoint(const CodeRange& stub_code, uword target);
+
+  // Reads back the target stored for a wrapper. Test and diagnostic use.
+  uword TargetOfWrapper(uword wrapper) const;
+
+  // Page that contains a wrapper, or 0 if none does.
+  uword PageOfWrapper(uword wrapper) const;
+
   const Layout& layout() const { return layout_; }
 
  private:
+  // Ensures a current page with at least one free landing pad, mapping a new
+  // one if needed. Returns 0 on failure.
+  uword EnsureNextWrapperEntry(const CodeRange& stub_code);
+
+  // The page currently being handed out of. Deliberately *not* a field: their
+  // DWARF lists exactly five members summing to 0x98, with no current-page
+  // slot, and the most recently mapped page is already the last element of
+  // wrapper_pages_. Adding a field would grow the class to 0xA0 and break the
+  // static_assert in wrapper.cc. Member functions do not affect sizeof.
+  uword CurrentPage() const {
+    return wrapper_pages_.is_empty() ? 0 : wrapper_pages_.Last();
+  }
+
   uword stub_page_ = 0;                            // 0x00
   MallocGrowableArray<uword> wrapper_pages_;       // 0x08
   intptr_t offset_of_first_wrapper_in_page_ = 0;   // 0x28
