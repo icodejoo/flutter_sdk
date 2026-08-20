@@ -511,6 +511,26 @@ class Thread : public ThreadState, public IntrusiveDListEntry<Thread> {
     return OFFSET_OF(Thread, exit_through_ffi_);
   }
 
+  // Shorebird: non-zero while this thread is executing inside the Simulator
+  // rather than on the CPU. Both wrapper stubs
+  // (TransitionDartTo{Cpu,Simulator}IfNeeded) branch on it -- Sim->CPU traps
+  // into the simulator when it is set, CPU->Sim takes its long path when it is
+  // clear. Nothing sets it yet; the polarity above is read off their two shared
+  // bodies (WRAPPER_STUBS.md 7.5) and has not been observed running.
+  //
+  // Shorebird declares the field in the middle of Thread -- offset 0x8d8,
+  // thread.h:1643 per the Flutter dSYM, with dart_state_is_on_cpu_ directly
+  // after it. We append it to the end of the members instead: an insertion in
+  // the middle shifts every Thread offset after it, and those offsets live in
+  // the checked-in runtime_offsets_extracted.h table that CheckOffsets()
+  // validates at VM startup. So our offset differs from theirs by construction
+  // and generated code must go through is_simulating_offset(), never a literal.
+  uword is_simulating() const { return is_simulating_; }
+  void set_is_simulating(uword value) { is_simulating_ = value; }
+  static intptr_t is_simulating_offset() {
+    return OFFSET_OF(Thread, is_simulating_);
+  }
+
   TaskKind task_kind() const {
     return task_kind_.load(std::memory_order_acquire);
   }
@@ -1668,6 +1688,10 @@ class Thread : public ThreadState, public IntrusiveDListEntry<Thread> {
   std::unique_ptr<WeakTable> forward_table_old_;
 
   MallocGrowableArray<ObjectPtr> pointers_to_verify_at_exit_;
+
+  // Shorebird. Deliberately last -- see is_simulating() for why this is
+  // appended rather than placed where theirs sits.
+  uword is_simulating_ = 0;
 
   explicit Thread(bool is_bootstrapping);
 
