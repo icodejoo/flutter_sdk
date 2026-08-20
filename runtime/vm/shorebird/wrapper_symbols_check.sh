@@ -1,21 +1,35 @@
 #!/usr/bin/env bash
-# Fails if wrapper.cc got dead-stripped out of the product gen_snapshot.
+# Is WrapperAllocator actually in the product artifact, or only compiled?
 #
-# Compiling is not landing. sim_bridge.cc produced a .o for months while
-# `nm gen_snapshot` found zero of its symbols, because no call site referenced
-# it. Expect this check to FAIL until plan #2 wires WrapEntryPoint into the
-# simulator -- that is the point of it.
+# wrapper.cc builds fine but has no caller, so -dead_strip discards it. This
+# reports whether that is still true.
+#
+# The pattern matches WrapperAllocator and nothing else, on purpose. An earlier
+# version also accepted CPUToSimConfig|SimToCPUConfig, and reported success on a
+# count of 2 that turned out to be one config getter listed twice (a FUN debug
+# entry plus its text symbol) while every allocator symbol was still stripped.
+# A check that a config accessor can satisfy is not a check on the allocator.
 set -euo pipefail
 
 BIN=${1:-$HOME/dart-3122/sdk/xcodebuild/ProductARM64/gen_snapshot}
 [ -x "$BIN" ] || { echo "missing binary: $BIN" >&2; exit 2; }
 
-n=$(nm -a "$BIN" 2>/dev/null | c++filt \
-    | grep -cE 'shorebird::(WrapperAllocator|Layout|CPUToSimConfig|SimToCPUConfig)' || true)
+n=$(nm -a "$BIN" 2>/dev/null | c++filt | sort -u \
+    | grep -c 'shorebird::WrapperAllocator' || true)
 
-echo "wrapper.cc symbols in $(basename "$BIN"): $n"
+echo "WrapperAllocator symbols in $(basename "$BIN"): $n"
+
 if [ "$n" -eq 0 ]; then
-  echo "FAIL: dead-stripped -- compiled but not referenced by anything" >&2
+  cat >&2 <<'EOF'
+FAIL: dead-stripped -- compiled, but nothing in the product call graph calls it.
+
+This is the expected state until a real caller exists. A real caller means code
+on the CPU<->Sim transition path that actually wraps an entry point. Calling
+into wrapper.cc from an init hook purely to keep the symbols alive satisfies
+this script without making the allocator reachable from anything that matters,
+so it does not count -- it was tried, and it did not even move this number.
+EOF
   exit 1
 fi
-echo "PASS: wrapper.cc is present in the product artifact"
+
+echo "PASS: WrapperAllocator survives into the product artifact"
