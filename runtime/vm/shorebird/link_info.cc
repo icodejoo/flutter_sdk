@@ -6,7 +6,9 @@
 
 #include <algorithm>
 #include <map>
+#include <memory>
 #include <string>
+#include <utility>
 
 #include "platform/utils.h"
 #include "vm/class_table.h"
@@ -156,7 +158,7 @@ void ClassTableLinkInfo::WriteDebugInfoToFile(const char* path) const {
   free(output);
 }
 
-ClassTableLinkInfo* GetClassTableLinkInfo(Thread* thread) {
+std::unique_ptr<ClassTableLinkInfo> GetClassTableLinkInfo(Thread* thread) {
   Zone* zone = thread->zone();
   ClassTable* table = thread->isolate_group()->class_table();
   const intptr_t num_cids = table->NumCids();
@@ -187,7 +189,7 @@ ClassTableLinkInfo* GetClassTableLinkInfo(Thread* thread) {
     classes.push_back(ClassInfo{cid, key, std::move(hash)});
   }
 
-  return new (zone) ClassTableLinkInfo(std::move(classes), num_cids);
+  return std::make_unique<ClassTableLinkInfo>(std::move(classes), num_cids);
 }
 
 void FieldTableLinkInfo::WriteToFile(const char* path) const {
@@ -237,7 +239,7 @@ void FieldTableLinkInfo::WriteDebugInfoToFile(const char* path) const {
 // has dropped fields from Class::fields(), but the Field objects themselves are
 // still live on the heap. Iterating class dictionaries finds a strict subset --
 // 360 of 622 on our fixture.
-FieldTableLinkInfo* GetFieldTableLinkInfo(Thread* thread) {
+std::unique_ptr<FieldTableLinkInfo> GetFieldTableLinkInfo(Thread* thread) {
   Zone* zone = thread->zone();
 
   GrowableArray<FieldPtr> raw_fields;
@@ -313,7 +315,7 @@ FieldTableLinkInfo* GetFieldTableLinkInfo(Thread* thread) {
                      return a.id < b.id;
                    });
 
-  return new (zone) FieldTableLinkInfo(std::move(fields), max_field_id);
+  return std::make_unique<FieldTableLinkInfo>(std::move(fields), max_field_id);
 }
 
 void PrintFieldTableLinkInfoIfRequested(Thread* thread) {
@@ -321,7 +323,7 @@ void PrintFieldTableLinkInfoIfRequested(Thread* thread) {
   const bool want_json = FLAG_print_field_table_link_debug_info_to != nullptr;
   if (!want_binary && !want_json) return;
 
-  const FieldTableLinkInfo* info = GetFieldTableLinkInfo(thread);
+  const std::unique_ptr<FieldTableLinkInfo> info = GetFieldTableLinkInfo(thread);
   if (want_binary) info->WriteToFile(FLAG_print_field_table_link_info_to);
   if (want_json) {
     info->WriteDebugInfoToFile(FLAG_print_field_table_link_debug_info_to);
@@ -333,7 +335,7 @@ void PrintClassTableLinkInfoIfRequested(Thread* thread) {
   const bool want_json = FLAG_print_class_table_link_debug_info_to != nullptr;
   if (!want_binary && !want_json) return;
 
-  const ClassTableLinkInfo* info = GetClassTableLinkInfo(thread);
+  const std::unique_ptr<ClassTableLinkInfo> info = GetClassTableLinkInfo(thread);
   if (want_binary) info->WriteToFile(FLAG_print_class_table_link_info_to);
   if (want_json) {
     info->WriteDebugInfoToFile(FLAG_print_class_table_link_debug_info_to);
@@ -400,8 +402,11 @@ void PrintDispatchTableLinkInfoIfRequested(
     Thread* thread,
     std::vector<SelectorRowInfo> selectors) {
   if (!WantsDispatchTableLinkInfo()) return;
-  auto* info =
-      new (thread->zone()) DispatchTableLinkInfo(std::move(selectors));
+  // Heap-allocated, not zone-allocated: DispatchTableLinkInfo is no longer a
+  // ZoneObject (see link_info.h). `thread` is retained in the signature because
+  // it is part of the declared API and the generator's call site passes it.
+  (void)thread;
+  auto info = std::make_unique<DispatchTableLinkInfo>(std::move(selectors));
   if (FLAG_print_dispatch_table_link_info_to != nullptr) {
     info->WriteToFile(FLAG_print_dispatch_table_link_info_to);
   }
