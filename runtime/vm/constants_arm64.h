@@ -1385,6 +1385,30 @@ class Instr {
   static constexpr int32_t kSimulatorFfiRedirectCode =
       0xca12;  // For redirection.
 
+  // Shorebird's Simulator -> CPU hypercall block, dispatched on the brk imm16.
+  // Their Simulator::DecodeSimulatorToNativeTransition does `ubfx w8, w1, #5,
+  // #16` and compares against this contiguous range; each arm pairs an imm16
+  // with a log string. What is observed in their binary is the imm16 values and
+  // those strings -- these C++ identifiers are ours. See WRAPPER_STUBS.md 7.3.
+  //
+  // Only kRunDartOnCPUCode is implemented; it is the one the Sim->CPU wrapper's
+  // shared body uses, and the only one this fork has a way to exercise. The
+  // other eight are declared so the range is not reused for something else and
+  // so hitting one reports which it was instead of dropping into the debugger.
+  static constexpr int32_t kCallNativeThroughSafepointOnCPUCode = 0xb128;
+  static constexpr int32_t kCallFFIOnCPUCode = 0xb129;
+  static constexpr int32_t kCallLeafRuntimeOnCPUCode = 0xb12a;
+  static constexpr int32_t kCallAutoScopeNativeOnCPUCode = 0xb12b;
+  static constexpr int32_t kCallNoScopeNativeOnCPUCode = 0xb12c;
+  static constexpr int32_t kRunDartOnCPUCode = 0xb12d;
+  static constexpr int32_t kCallRuntimeOnCPUCode = 0xb12e;
+  static constexpr int32_t kCallBootstrapNativeOnCPUCode = 0xb12f;
+  static constexpr int32_t kResumeDartOnCPUCode = 0xb130;
+
+  static constexpr int32_t kFirstSimToCpuHypercallCode =
+      kCallNativeThroughSafepointOnCPUCode;
+  static constexpr int32_t kLastSimToCpuHypercallCode = kResumeDartOnCPUCode;
+
   // Breakpoint instruction filling assembler code buffers in debug mode.
   static constexpr int32_t kBreakPointInstruction =  // brk(0xdeb0).
       BRK | (kBreakPointCode << kImm16Shift);
