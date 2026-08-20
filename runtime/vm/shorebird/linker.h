@@ -10,12 +10,14 @@
 #include <vector>
 
 #include "platform/globals.h"
+#include "vm/shorebird/dd_voting.h"
 #include "vm/shorebird/link_info.h"
 
 namespace dart {
 
-// Forward declared rather than including vm/datastream.h, which is heavy and
-// is only needed by the readers' implementation.
+// NOTE: dd_voting.h pulls in vm/datastream.h, so ReadStream is already a
+// complete type here. The forward declaration below is retained because the
+// readers' signatures only need the declaration and the include could change.
 class ReadStream;
 
 // ShorebirdLinker is the central aggregation point for all link-info
@@ -78,6 +80,15 @@ class ShorebirdLinker {
   void InitializeWithDispatchTableLinkInfo(
       std::unique_ptr<DispatchTableLinkInfo> base);
 
+  // Stores DDSlotVoters. Asserts the slot is null. Called from _main after
+  // reading the --dd_slot_mapping file's DDSlotVoters section, which comes
+  // before any DDSlotMapping in the stream.
+  void InitializeWithDDSlotVoters(std::unique_ptr<DDSlotVoters> voters);
+
+  // Stores DDSlotMapping. Asserts the slot is null. Called from _main after
+  // DDSlotVoters, reading from the same stream.
+  void InitializeWithDDSlotMapping(std::unique_ptr<DDSlotMapping> mapping);
+
   // Accessors for tests and diagnostics. Return raw pointers — ownership stays
   // with the linker.
   const ClassTableLinkInfo* base_class_table() const {
@@ -92,6 +103,11 @@ class ShorebirdLinker {
   const DispatchTableLinkInfo* base_dispatch_table() const {
     return base_dispatch_table_.get();
   }
+  const DDSlotVoters* dd_slot_voters() const { return dd_slot_voters_.get(); }
+  const DDSlotMapping* dd_slot_mapping() const {
+    return dd_slot_mapping_.get();
+  }
+  const DDSlotResolution* resolution() const { return resolution_; }
 
  private:
   // Private constructor — use shared().
@@ -117,12 +133,20 @@ class ShorebirdLinker {
   std::unique_ptr<FieldTableLinkInfo> base_field_table_;
   std::unique_ptr<DispatchTableLinkInfo> base_dispatch_table_;
 
-  // +0x40 / +0x48: DDSlotMapping / DDSlotVoters — OUT OF SCOPE.
-  // Reserved so DDSlotResolution* lands at +0x50.
-  uint8_t dd_slot_reserved_[16];
+  // +0x40: unique_ptr<DDSlotMapping> dd_slot_mapping_
+  // +0x48: unique_ptr<DDSlotVoters>  dd_slot_voters_
+  // Offsets confirmed by LINKER_RECON §3: ldr x9,[x0,#0x40] in
+  // InitializeWithDDSlotMapping's null check; ldr x8,[x0,#0x48] in
+  // InitializeWithDDSlotVoters and in ResolveDDSlots.
+  std::unique_ptr<DDSlotMapping> dd_slot_mapping_;
+  std::unique_ptr<DDSlotVoters> dd_slot_voters_;
 
-  // +0x50: DDSlotResolution* — OUT OF SCOPE.
-  uint8_t resolution_reserved_[8];
+  // +0x50: DDSlotResolution* resolution_
+  // Stored by str x20,[x8,#0x50] in ResolveDDSlots; loaded after call 2 in
+  // DoCompileAll. A RAW pointer, not unique_ptr: their ResolveDDSlots frees and
+  // replaces it on the second call. Ownership is therefore manual and lives in
+  // ResolveDDSlots (Slice 2b); nothing in this slice allocates it.
+  DDSlotResolution* resolution_;
 
   // +0x58..+0x77 (32 bytes): INFERRED — looks like a libc++ unordered_map
   // (default max_load_factor = 1.0f matches the float stored at +0x78 in

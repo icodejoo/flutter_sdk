@@ -30,8 +30,9 @@ ShorebirdLinker::ShorebirdLinker()
     : gap0_{},
       object_pool_reserved_{},
       gap1_{},
-      dd_slot_reserved_{},
-      resolution_reserved_{},
+      dd_slot_mapping_(nullptr),
+      dd_slot_voters_(nullptr),
+      resolution_(nullptr),
       unordered_map_reserved_{},
       load_factor_(1.0f),
       pad_{},
@@ -73,6 +74,24 @@ void ShorebirdLinker::InitializeWithDispatchTableLinkInfo(
   // ASSERT string from their binary: "base_dispatch_table_ == nullptr"
   ASSERT(base_dispatch_table_ == nullptr);
   base_dispatch_table_ = std::move(base);
+}
+
+void ShorebirdLinker::InitializeWithDDSlotVoters(
+    std::unique_ptr<DDSlotVoters> voters) {
+  // ASSERT string from their binary: "dd_slot_voters_ == nullptr"
+  // Confirmed by the ldr x8,[x0,#0x48] null check in
+  // InitializeWithDDSlotVoters at 0x1001a04d8.
+  ASSERT(dd_slot_voters_ == nullptr);
+  dd_slot_voters_ = std::move(voters);
+}
+
+void ShorebirdLinker::InitializeWithDDSlotMapping(
+    std::unique_ptr<DDSlotMapping> mapping) {
+  // ASSERT string from their binary: "dd_slot_mapping_ == nullptr"
+  // Confirmed by the ldr x9,[x0,#0x40] null check in
+  // InitializeWithDDSlotMapping at 0x1001a0418.
+  ASSERT(dd_slot_mapping_ == nullptr);
+  dd_slot_mapping_ = std::move(mapping);
 }
 
 namespace {
