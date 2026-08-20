@@ -7,6 +7,14 @@
 namespace dart {
 namespace shorebird {
 
+// Their DW_AT_byte_size for WrapperAllocator. A compile-time assert needs no
+// access to the private fields (which is why the offsetof version won't
+// compile), costs nothing at runtime, and breaks the build the moment the
+// layout drifts. Field *ordering* is covered more meaningfully by the
+// round-trip arithmetic tests than an offset check would be.
+static_assert(sizeof(WrapperAllocator) == 0x98,
+              "WrapperAllocator must match Shorebird's 0x98 layout");
+
 // The real implementations resolve the generated stub's address range. The
 // stubs do not exist until plan #2, so these report an empty range for now.
 // Task 3 tests assert that an empty range is rejected rather than remapped.
