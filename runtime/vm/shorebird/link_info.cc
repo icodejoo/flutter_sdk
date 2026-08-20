@@ -116,16 +116,21 @@ void WriteString(BaseWriteStream* stream, const std::string& s) {
 
 }  // namespace
 
+void ClassTableLinkInfo::WriteToStream(BaseWriteStream* stream) const {
+  stream->WriteUnsigned<intptr_t>(static_cast<intptr_t>(classes_.size()));
+  for (const ClassInfo& info : classes_) {
+    stream->WriteUnsigned<intptr_t>(info.cid);
+    WriteString(stream, info.name);
+    WriteString(stream, info.hash);
+  }
+  // The class table size is a trailer, not a header field. Deliberately last --
+  // this is precisely what makes a count-driven reader mandatory.
+  stream->WriteUnsigned<intptr_t>(num_cids_);
+}
+
 void ClassTableLinkInfo::WriteToFile(const char* path) const {
   MallocWriteStream stream(/*initial_size=*/1 * MB);
-  stream.WriteUnsigned<intptr_t>(static_cast<intptr_t>(classes_.size()));
-  for (const ClassInfo& info : classes_) {
-    stream.WriteUnsigned<intptr_t>(info.cid);
-    WriteString(&stream, info.name);
-    WriteString(&stream, info.hash);
-  }
-  // The class table size is a trailer, not a header field.
-  stream.WriteUnsigned<intptr_t>(num_cids_);
+  WriteToStream(&stream);
 
   CallbackFile file(path);
   if (file.is_open()) {
@@ -192,15 +197,20 @@ std::unique_ptr<ClassTableLinkInfo> GetClassTableLinkInfo(Thread* thread) {
   return std::make_unique<ClassTableLinkInfo>(std::move(classes), num_cids);
 }
 
+void FieldTableLinkInfo::WriteToStream(BaseWriteStream* stream) const {
+  stream->WriteUnsigned<intptr_t>(static_cast<intptr_t>(fields_.size()));
+  for (const FieldInfo& info : fields_) {
+    stream->WriteUnsigned<intptr_t>(info.id);
+    WriteString(stream, info.name);
+    WriteString(stream, info.hash);
+  }
+  // Trailer, as with the class table.
+  stream->WriteUnsigned<intptr_t>(max_field_id_);
+}
+
 void FieldTableLinkInfo::WriteToFile(const char* path) const {
   MallocWriteStream stream(/*initial_size=*/1 * MB);
-  stream.WriteUnsigned<intptr_t>(static_cast<intptr_t>(fields_.size()));
-  for (const FieldInfo& info : fields_) {
-    stream.WriteUnsigned<intptr_t>(info.id);
-    WriteString(&stream, info.name);
-    WriteString(&stream, info.hash);
-  }
-  stream.WriteUnsigned<intptr_t>(max_field_id_);
+  WriteToStream(&stream);
 
   CallbackFile file(path);
   if (file.is_open()) {
@@ -343,18 +353,24 @@ void PrintClassTableLinkInfoIfRequested(Thread* thread) {
 }
 
 
-void DispatchTableLinkInfo::WriteToFile(const char* path) const {
-  MallocWriteStream stream(/*initial_size=*/64 * KB);
-  stream.WriteUnsigned<intptr_t>(static_cast<intptr_t>(selectors_.size()));
+void DispatchTableLinkInfo::WriteToStream(BaseWriteStream* stream) const {
+  stream->WriteUnsigned<intptr_t>(static_cast<intptr_t>(selectors_.size()));
   for (const SelectorRowInfo& row : selectors_) {
-    stream.WriteUnsigned<intptr_t>(row.offset);
-    WriteString(&stream, row.hash);
-    stream.WriteUnsigned<intptr_t>(static_cast<intptr_t>(row.ranges.size()));
+    stream->WriteUnsigned<intptr_t>(row.offset);
+    WriteString(stream, row.hash);
+    stream->WriteUnsigned<intptr_t>(static_cast<intptr_t>(row.ranges.size()));
     for (const auto& range : row.ranges) {
-      stream.WriteUnsigned<intptr_t>(range.first);
-      stream.WriteUnsigned<intptr_t>(range.second);
+      stream->WriteUnsigned<intptr_t>(range.first);
+      stream->WriteUnsigned<intptr_t>(range.second);
     }
   }
+  // No trailing scalar here, unlike the class and field tables.
+}
+
+void DispatchTableLinkInfo::WriteToFile(const char* path) const {
+  MallocWriteStream stream(/*initial_size=*/64 * KB);
+  WriteToStream(&stream);
+
   CallbackFile file(path);
   if (file.is_open()) {
     file.Write(stream.buffer(), stream.bytes_written());

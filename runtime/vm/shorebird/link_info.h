@@ -14,6 +14,8 @@
 namespace dart {
 
 class Thread;
+// Forward declared rather than including vm/datastream.h, which is heavy.
+class BaseWriteStream;
 
 // Link information describing a base snapshot's class table, so a patch
 // compiled later can be mapped onto it.
@@ -46,6 +48,13 @@ struct ClassInfo {
 // isolate) and its operator delete is UNREACHABLE(), i.e. FATAL() in every
 // build mode -- not DEBUG-gated. Deriving from ZoneObject here would therefore
 // abort in Release and Product too, not merely in tests.
+//
+// COPYABILITY IS DELIBERATELY UNCONSTRAINED, for lack of evidence -- this is
+// NOT a finding that their type is copyable. Their interface tells us ownership
+// moves through unique_ptr and says nothing either way about copying, so adding
+// DISALLOW_COPY_AND_ASSIGN would encode a guess as a constraint. (Dropping the
+// ZoneObject base did remove the copy prohibition these classes used to inherit
+// from it, so this is a real change in behaviour, just not an evidenced one.)
 class ClassTableLinkInfo {
  public:
   ClassTableLinkInfo(std::vector<ClassInfo> classes, intptr_t num_cids)
@@ -58,6 +67,12 @@ class ClassTableLinkInfo {
   // WriteStream varint encoding:
   //   count, { cid, name, hash }, num_cids
   // Note num_cids is written *last*, not in the header.
+  //
+  // WriteToStream is the real encoder; WriteToFile is a thin wrapper over it.
+  // The split exists so round-trip tests can drive the actual encoder into
+  // memory instead of re-implementing the format, which would still pass if the
+  // writer and the test's copy of the format disagreed.
+  void WriteToStream(BaseWriteStream* stream) const;
   void WriteToFile(const char* path) const;
 
   // JSON form, matching --print_class_table_link_debug_info_to. Same data, and
@@ -89,6 +104,8 @@ class FieldTableLinkInfo {
   intptr_t max_field_id() const { return max_field_id_; }
 
   // count, { id, name, hash }, max_field_id -- the scalar is again a trailer.
+  // WriteToStream is the real encoder; see the note on ClassTableLinkInfo.
+  void WriteToStream(BaseWriteStream* stream) const;
   void WriteToFile(const char* path) const;
   void WriteDebugInfoToFile(const char* path) const;
 
@@ -114,6 +131,8 @@ class DispatchTableLinkInfo {
 
   // count, { offset, hash, nranges, (lo,hi) * nranges }. No trailing scalar,
   // unlike the class and field tables.
+  // WriteToStream is the real encoder; see the note on ClassTableLinkInfo.
+  void WriteToStream(BaseWriteStream* stream) const;
   void WriteToFile(const char* path) const;
   void WriteDebugInfoToFile(const char* path) const;
 
