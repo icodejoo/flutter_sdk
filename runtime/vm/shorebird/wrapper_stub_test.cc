@@ -4,11 +4,41 @@
 
 #include "vm/shorebird/wrapper.h"
 
+#include "vm/compiler/assembler/assembler.h"
 #include "vm/stub_code.h"
+#include "vm/thread.h"
 #include "vm/unit_test.h"
 
 namespace dart {
 namespace shorebird {
+
+// Thread::is_simulating_ exists for the two wrapper stubs and nothing else yet,
+// so its constraints are tested here rather than in a Thread test.
+//
+// The Sim->CPU shared body reaches it with a single
+//   ldr x17, [THR, #<offset>]        (kEightBytes)
+// which on arm64 encodes the offset as a 12-bit immediate scaled by 8. Their
+// 0x8d8 satisfies that trivially; ours is at the end of Thread and does not
+// trivially, so the assembler's own predicate decides -- not an open-coded
+// bound that could drift from the encoder.
+ISOLATE_UNIT_TEST_CASE(Thread_IsSimulatingIsReachableFromGeneratedCode) {
+  // `thread` is supplied by ISOLATE_UNIT_TEST_CASE.
+  //
+  // Reads back through the accessor pair. The field is plain storage; nothing
+  // in the VM sets it yet, so restore it rather than leaving it dirty.
+  const uword saved = thread->is_simulating();
+  thread->set_is_simulating(1);
+  EXPECT_EQ(static_cast<uword>(1), thread->is_simulating());
+  thread->set_is_simulating(0);
+  EXPECT_EQ(static_cast<uword>(0), thread->is_simulating());
+  thread->set_is_simulating(saved);
+
+  const intptr_t offset = Thread::is_simulating_offset();
+  EXPECT(Utils::IsAligned(offset, static_cast<intptr_t>(sizeof(uword))));
+  EXPECT(compiler::Address::CanHoldOffset(static_cast<int32_t>(offset),
+                                          compiler::Address::Offset,
+                                          compiler::kEightBytes));
+}
 
 // Stubs are generated at VM startup, so this needs an isolate -- VM_UNIT_TEST_CASE
 // runs without one and StubCode would not be initialized.
