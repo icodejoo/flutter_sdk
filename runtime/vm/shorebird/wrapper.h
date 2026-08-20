@@ -131,9 +131,14 @@ class WrapperAllocator {
     uword CodeSize() const;
 
     // Their wrapper.h:116 and :117. Upstream's MappingSize() and
-    // MappingAlignment(). The alignment is what makes a page base recoverable
-    // from any address inside it by masking, which is how their one-argument
-    // MetadataForWrapper can work without being told the page.
+    // MappingAlignment(). The alignment makes a page base recoverable from any
+    // address inside it by masking, which is how ContainsEntryPoint decides
+    // whether an address belongs to one of our pages.
+    //
+    // It is NOT the reason MetadataForWrapper takes no page argument -- an
+    // earlier version of this comment claimed that, and their disassembled
+    // shared body disproves it: the body never masks anything. A pad and its
+    // metadata are simply a constant distance apart.
     intptr_t MappingSize() const { return rx_mapping_size + rw_mapping_size; }
     intptr_t MappingAlignment() const {
       return Utils::RoundUpToPowerOfTwo(MappingSize());
@@ -156,8 +161,10 @@ class WrapperAllocator {
   // They have no WrapEntryPoint -- this pair is the whole allocation API.
   void* AllocateMetadata();
 
-  // Their wrapper.h:131 and :132. Inverses of each other. Neither is told the
-  // page: it is recovered by masking with MappingAlignment().
+  // Their wrapper.h:131 and :132. Inverses of each other, and each is a single
+  // add or subtract of MetadataOffset(): a pad and its metadata sit a constant
+  // distance apart because landing_pad_size == metadata_size. Their shared body
+  // does exactly this in three instructions -- see wrapper.cc.
   uword WrapperOfMetadata(void* metadata) const;
   void* MetadataForWrapper(uword wrapper) const;
 
@@ -200,14 +207,6 @@ class WrapperAllocator {
   DISALLOW_COPY_AND_ASSIGN(WrapperAllocator);
 };
 
-// Called once from StubCode::Init() after InitializationDone(). Queries the
-// Sim→CPU stub's code range to verify it is reachable and to create a live
-// reference from stub_code.cc into wrapper.cc. Without this call the linker's
-// -dead_strip pass removes wrapper.cc from gen_snapshot because nothing else
-// in the product call graph touches it. The body is a no-op while the real
-// Sim→CPU shared body is still a breakpoint placeholder; the call becomes
-// meaningful once the real body lands.
-void InitSimToCpuWrapperPage();
 
 }  // namespace shorebird
 }  // namespace dart

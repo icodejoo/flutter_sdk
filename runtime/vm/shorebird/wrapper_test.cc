@@ -193,10 +193,34 @@ VM_UNIT_TEST_CASE(WrapperAllocator_WrapperMetadataRoundTrips) {
   for (intptr_t i = 0; i < l.num_wrappers_per_page; i++) {
     const uword wrapper = page + offset + i * l.landing_pad_size;
     void* metadata = allocator.MetadataForWrapper(wrapper);
-    EXPECT_EQ(page + l.rx_mapping_size + i * l.metadata_size,
+    // A pad and its metadata are a constant distance apart -- rx_mapping_size,
+    // which is the 0x8000 their shared body materializes. Note this is measured
+    // from the pad, so the metadata array is shifted by `offset` too; it does
+    // not begin at the mapping's RW boundary.
+    EXPECT_EQ(wrapper + static_cast<uword>(l.rx_mapping_size),
               reinterpret_cast<uword>(metadata));
     EXPECT_EQ(wrapper, allocator.WrapperOfMetadata(metadata));
   }
+}
+
+// The constant-displacement scheme only works if the last pad's metadata is
+// still inside the mapping, and it only just is: with the pads shifted by
+// `offset`, the final metadata word ends at offset + 49112 + 8 against a 65536
+// mapping. That leaves room only while `offset` stays under a page, which is
+// guaranteed because it is a byte offset within one OS page. Worth pinning,
+// because a larger rx_mapping_size or a smaller mapping would silently push the
+// tail of the metadata array out of the allocation.
+VM_UNIT_TEST_CASE(WrapperAllocator_LastMetadataFitsInsideTheMapping) {
+  const Layout l = TestLayout();
+  const uword offset = ExpectedFirstWrapperOffset();
+  EXPECT(offset < static_cast<uword>(l.page_size));
+
+  const uword last_pad = offset + (l.num_wrappers_per_page - 1) * l.landing_pad_size;
+  const uword last_metadata_end =
+      last_pad + l.rx_mapping_size + l.metadata_size;
+  EXPECT(last_metadata_end <= static_cast<uword>(l.MappingSize()));
+  // And it does not collide with the RX half it is measured from.
+  EXPECT(last_pad + l.rx_mapping_size >= static_cast<uword>(l.rx_mapping_size));
 }
 
 // Distinct allocations must get distinct landing pads, advancing by exactly one

@@ -11,7 +11,6 @@
 #include "vm/heap/safepoint.h"
 #include "vm/interpreter.h"
 #include "vm/object_store.h"
-#include "vm/shorebird/wrapper.h"
 #include "vm/snapshot.h"
 #include "vm/virtual_memory.h"
 #include "vm/visitor.h"
@@ -67,10 +66,6 @@ void StubCode::Init() {
 
   InitializationDone();
 
-  // Initialize the Sim→CPU wrapper page now that the stubs exist. This also
-  // keeps wrapper.cc in the product binary: -dead_strip would otherwise remove
-  // it because no other live call path touches it yet.
-  shorebird::InitSimToCpuWrapperPage();
 
 #if defined(DART_PRECOMPILER)
   {
