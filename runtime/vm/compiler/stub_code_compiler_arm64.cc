@@ -605,6 +605,14 @@ void StubCodeCompiler::GenerateFfiCallbackTrampolineStub() {
 #endif
 }
 
+void StubCodeCompiler::GenerateShorebirdCpuToSimWrapperStub() {
+  __ Breakpoint();
+}
+
+void StubCodeCompiler::GenerateShorebirdSimToCpuWrapperStub() {
+  __ Breakpoint();
+}
+
 void StubCodeCompiler::GenerateDispatchTableNullErrorStub() {
   __ EnterStubFrame();
   __ SmiTag(DispatchTableNullErrorABI::kClassIdReg);

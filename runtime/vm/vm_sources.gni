@@ -396,6 +396,7 @@ vm_sources_tests = [
   "allocation_test.cc",
   "sim_transition_test.cc",
   "shorebird/wrapper_test.cc",
+  "shorebird/wrapper_stub_test.cc",
   "shorebird/linker_test.cc",
   "shorebird/dd_voting_test.cc",
   "shorebird_cpu_to_sim_test.cc",
