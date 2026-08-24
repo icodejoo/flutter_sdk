@@ -11,6 +11,7 @@
 #include <unistd.h>
 
 #include "include/dart_api.h"
+#include "vm/app_snapshot.h"
 #include "vm/unit_test.h"
 
 namespace dart {
@@ -365,6 +366,61 @@ VM_UNIT_TEST_CASE(Shorebird_BaseInstructionRangeSpansTheImage) {
   EXPECT(end > start);
 
   Shorebird_SetBaseSnapshots(nullptr, nullptr, nullptr, nullptr);
+}
+
+
+// The base snapshot header parse, against a real snapshot: the one this test
+// binary was itself built from. ReadBaseInstructionsTable's other half needs a
+// precompiled runtime and cannot run here, which is exactly why this half was
+// split out -- the guard would otherwise hide the part most likely to be wrong,
+// which is the order of the five values and where the stream starts.
+ISOLATE_UNIT_TEST_CASE(Shorebird_BaseSnapshotHeaderParsesARealSnapshot) {
+  const uint8_t* const data = dart::bin::vm_snapshot_data;
+  // Asserted, not skipped: an early return would pass without parsing anything.
+  EXPECT(data != nullptr);
+  if (data == nullptr) return;
+
+  const Snapshot* snapshot = nullptr;
+  intptr_t instructions_table_len = 0;
+  uint32_t instruction_table_data_offset = 0;
+  const bool ok =
+      ReadBaseSnapshotHeader(thread, data, &snapshot, &instructions_table_len,
+                             &instruction_table_data_offset);
+
+  // This binary's own snapshot is a JIT one and declares no instructions table,
+  // so the parse is expected to decline -- at the length, having got past
+  // everything before it. Asserting the outcome rather than branching on it:
+  // `if (ok)` would have passed whichever way it went, which is the same as not
+  // checking.
+  EXPECT(!ok);
+
+  // And it declined at the length rather than earlier. Without this the test
+  // cannot tell "the version verified and there is no table" from "the version
+  // did not verify", which are very different failures.
+  const Snapshot* const raw = Snapshot::SetupFromBuffer(data);
+  EXPECT(raw != nullptr);
+  if (raw == nullptr) return;
+  SnapshotHeaderReader header_reader(raw);
+  intptr_t offset = 0;
+  char* error = header_reader.VerifyVersionAndFeatures(thread->isolate_group(),
+                                                       &offset);
+  EXPECT(error == nullptr);
+  free(error);
+  EXPECT(offset > 0);
+}
+
+// Garbage in, false out, and nothing dereferenced. Their reader is handed a
+// mapping the embedder chose; a wrong one must not walk off it.
+ISOLATE_UNIT_TEST_CASE(Shorebird_BaseSnapshotHeaderRejectsGarbage) {
+  const Snapshot* snapshot = nullptr;
+  intptr_t len = 0;
+  uint32_t offset = 0;
+
+  EXPECT(!ReadBaseSnapshotHeader(thread, nullptr, &snapshot, &len, &offset));
+
+  uint8_t garbage[64];
+  memset(garbage, 0xa5, sizeof(garbage));
+  EXPECT(!ReadBaseSnapshotHeader(thread, garbage, &snapshot, &len, &offset));
 }
 
 

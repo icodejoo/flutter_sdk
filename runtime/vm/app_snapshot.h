@@ -147,6 +147,16 @@ class FullSnapshotWriter {
   DISALLOW_COPY_AND_ASSIGN(FullSnapshotWriter);
 };
 
+// Shorebird. Reads the base snapshot's header -- the five values at the start
+// of its clustered stream. Declared here so it can be tested in builds that are
+// not a precompiled runtime, where the rest of the base instructions table
+// cannot be built.
+bool ReadBaseSnapshotHeader(Thread* thread,
+                            const uint8_t* data,
+                            const Snapshot** out_snapshot,
+                            intptr_t* out_instructions_table_len,
+                            uint32_t* out_instruction_table_data_offset);
+
 class FullSnapshotReader {
  public:
   FullSnapshotReader(const Snapshot* snapshot,

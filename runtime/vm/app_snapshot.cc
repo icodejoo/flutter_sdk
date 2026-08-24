@@ -10619,16 +10619,22 @@ void FullSnapshotWriter::WriteFullSnapshot(
 // Returns a null handle when there is no base, when its header does not verify,
 // or when it carries no instructions table. A null table is the signal that the
 // base cannot be linked against, not an error to propagate.
-InstructionsTablePtr ReadBaseInstructionsTable(Thread* thread) {
-#if defined(DART_PRECOMPILED_RUNTIME)
-  const uint8_t* const data = BaseSnapshotData();
-  const uint8_t* const instructions = BaseSnapshotInstructionsBuffer();
-  if (data == nullptr || instructions == nullptr) {
-    return InstructionsTable::null();
-  }
+// The header half, split out so it is testable in every build. Everything below
+// it needs GetBareInstructionsAt, which only exists in a precompiled runtime,
+// and that guard would otherwise hide the part most likely to be wrong -- the
+// order of the five values and where the stream starts.
+//
+// Returns false when there is no base, when its header does not verify against
+// this VM, or when it declares no instructions table.
+bool ReadBaseSnapshotHeader(Thread* thread,
+                            const uint8_t* data,
+                            const Snapshot** out_snapshot,
+                            intptr_t* out_instructions_table_len,
+                            uint32_t* out_instruction_table_data_offset) {
+  if (data == nullptr) return false;
 
   const Snapshot* const snapshot = Snapshot::SetupFromBuffer(data);
-  if (snapshot == nullptr) return InstructionsTable::null();
+  if (snapshot == nullptr) return false;
 
   SnapshotHeaderReader header_reader(snapshot);
   intptr_t offset = 0;
@@ -10638,16 +10644,37 @@ InstructionsTablePtr ReadBaseInstructionsTable(Thread* thread) {
     // The base is a different build than this VM. Refusing to link is the
     // right outcome; the caller reports it as "no base instructions table".
     free(error);
-    return InstructionsTable::null();
+    return false;
   }
 
+  // The same five Deserialize reads, in the same order.
   ReadStream stream(snapshot->Addr(), snapshot->length(), offset);
   stream.ReadUnsigned();  // num_base_objects
   stream.ReadUnsigned();  // num_objects
   stream.ReadUnsigned();  // num_clusters
   const intptr_t instructions_table_len = stream.ReadUnsigned();
   const uint32_t instruction_table_data_offset = stream.ReadUnsigned();
-  if (instructions_table_len <= 0) return InstructionsTable::null();
+  if (instructions_table_len <= 0) return false;
+
+  *out_snapshot = snapshot;
+  *out_instructions_table_len = instructions_table_len;
+  *out_instruction_table_data_offset = instruction_table_data_offset;
+  return true;
+}
+
+InstructionsTablePtr ReadBaseInstructionsTable(Thread* thread) {
+#if defined(DART_PRECOMPILED_RUNTIME)
+  const uint8_t* const instructions = BaseSnapshotInstructionsBuffer();
+  if (instructions == nullptr) return InstructionsTable::null();
+
+  const Snapshot* snapshot = nullptr;
+  intptr_t instructions_table_len = 0;
+  uint32_t instruction_table_data_offset = 0;
+  if (!ReadBaseSnapshotHeader(thread, BaseSnapshotData(), &snapshot,
+                              &instructions_table_len,
+                              &instruction_table_data_offset)) {
+    return InstructionsTable::null();
+  }
 
   ImageReader* const reader =
       new (thread->zone()) ImageReader(snapshot->DataImage(), instructions);
