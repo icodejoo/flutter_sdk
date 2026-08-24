@@ -1010,6 +1010,82 @@ void StubCodeCompiler::GenerateTransitionDartToCpuIfNeededStub() {
   ASSERT_EQUAL(__ CodeSize() - body_start, layout.shared_body_size);
 }
 
+// Shorebird. An async continuation that must run on the real CPU: pick up the
+// resume PC the simulator parked in the Thread, clear it, and jump.
+//
+// 4 instructions, transcribed from their emitted stub (WRAPPER_STUBS.md 9).
+// The first is a load into x17 whose result is never used -- dead in their code
+// too. It is reproduced because the contract here is their bytes, not our idea
+// of what the bytes should have been; a "cleaned up" 3-instruction version
+// would be a 12-byte stub against their 16.
+void StubCodeCompiler::GenerateResumeOnCPUStub() {
+  __ ldr(TMP2, Address(THR, dart::Thread::is_simulating_offset()),
+         kEightBytes);
+  __ ldr(R11, Address(THR, dart::Thread::simulator_async_resume_pc_offset()),
+         kEightBytes);
+  __ str(ZR, Address(THR, dart::Thread::simulator_async_resume_pc_offset()),
+         kEightBytes);
+  __ br(R11);
+}
+
+// Shorebird. The FFI trampoline's way into the simulator: spill the argument
+// registers into the simulator's register file, call through
+// Thread::simulator_call_from_ffi_, and reload what it hands back.
+//
+// 31 instructions, transcribed from their emitted stub. Two asymmetries are
+// theirs and are reproduced: x8/x9 are saved but not restored, and only q0-q7
+// make the round trip. Their entry contract has x10 holding the value passed on
+// as the second argument.
+void StubCodeCompiler::GenerateCallSimulatorFromFfiTrampolineStub() {
+  // Simulator register-file displacements, as in the CPU->Sim body above.
+  constexpr intptr_t kSimReg = 8;
+  constexpr intptr_t kSimVRegBase = 0x100;
+  constexpr intptr_t kSimVReg = 16;
+
+  __ stp(R29, R30, Address::Pair(CSP, -16, Address::PairPreIndex));
+  __ mov(R29, CSP);
+
+  __ ldr(R11, Address(THR, compiler::target::Thread::isolate_offset()),
+         kEightBytes);
+  __ ldr(R11, Address(R11, 0x20), kEightBytes);
+
+  __ stp(R0, R1, Address::Pair(R11, 0 * kSimReg));
+  __ stp(R2, R3, Address::Pair(R11, 2 * kSimReg));
+  __ stp(R4, R5, Address::Pair(R11, 4 * kSimReg));
+  __ stp(R6, R7, Address::Pair(R11, 6 * kSimReg));
+  __ stp(R8, R9, Address::Pair(R11, 8 * kSimReg));
+  __ fstp(V0, V1, Address::Pair(R11, kSimVRegBase + 0 * kSimVReg), kQWord);
+  __ fstp(V2, V3, Address::Pair(R11, kSimVRegBase + 2 * kSimVReg), kQWord);
+  __ fstp(V4, V5, Address::Pair(R11, kSimVRegBase + 4 * kSimVReg), kQWord);
+  __ fstp(V6, V7, Address::Pair(R11, kSimVRegBase + 6 * kSimVReg), kQWord);
+
+  __ mov(R0, R11);
+  __ mov(R1, R10);
+  __ mov(R2, R29);
+  __ mov(R3, THR);
+  __ ldr(TMP, Address(THR, dart::Thread::simulator_call_from_ffi_offset()),
+         kEightBytes);
+  // LR was spilled by the stp above, so the call is safe; the tracker is told
+  // again once the closing ldp restores it. See the CPU->Sim body.
+  __ set_lr_state(compiler::LRState::Clobbered());
+  __ blr(TMP);
+
+  __ mov(R11, R0);
+  __ ldp(R0, R1, Address::Pair(R11, 0 * kSimReg));
+  __ ldp(R2, R3, Address::Pair(R11, 2 * kSimReg));
+  __ ldp(R4, R5, Address::Pair(R11, 4 * kSimReg));
+  __ ldp(R6, R7, Address::Pair(R11, 6 * kSimReg));
+  __ fldp(V0, V1, Address::Pair(R11, kSimVRegBase + 0 * kSimVReg), kQWord);
+  __ fldp(V2, V3, Address::Pair(R11, kSimVRegBase + 2 * kSimVReg), kQWord);
+  __ fldp(V4, V5, Address::Pair(R11, kSimVRegBase + 4 * kSimVReg), kQWord);
+  __ fldp(V6, V7, Address::Pair(R11, kSimVRegBase + 6 * kSimVReg), kQWord);
+
+  __ mov(CSP, R29);
+  __ ldp(R29, R30, Address::Pair(CSP, 16, Address::PairPostIndex));
+  __ set_lr_state(compiler::LRState::OnEntry());
+  __ ret();
+}
+
 void StubCodeCompiler::GenerateDispatchTableNullErrorStub() {
   __ EnterStubFrame();
   __ SmiTag(DispatchTableNullErrorABI::kClassIdReg);

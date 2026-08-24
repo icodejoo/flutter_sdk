@@ -160,6 +160,8 @@ namespace dart {
   V(InterpretedFfiCallbackTrampoline)                                          \
   V(TransitionDartToSimulatorIfNeeded)                                         \
   V(TransitionDartToCpuIfNeeded)                                               \
+  V(ResumeOnCPU)                                                               \
+  V(CallSimulatorFromFfiTrampoline)                                            \
   V(InitStaticField)                                                           \
   V(InitLateStaticField)                                                       \
   V(InitLateFinalStaticField)                                                  \
