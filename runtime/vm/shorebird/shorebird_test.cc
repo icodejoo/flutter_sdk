@@ -8,6 +8,8 @@
 #include <utility>
 #include <vector>
 
+#include <unistd.h>
+
 #include "include/dart_api.h"
 #include "vm/unit_test.h"
 
@@ -272,6 +274,61 @@ VM_UNIT_TEST_CASE(Shorebird_UsingLinkingNeedsBothHalves) {
 
   LinkOracle::Install(nullptr);
   Shorebird_SetBaseSnapshots(nullptr, nullptr, nullptr, nullptr);
+}
+
+
+// Dart_ShorebirdLoadVmcode is ours, not theirs -- it is the hook the Simulator
+// needs and has no counterpart in their DWARF. What it must not do is parse the
+// header a second time, which it used to, with a 65536-entry bound that
+// disagreed with LinkOracle's. This exercises the whole path against a real
+// file so that the delegation is checked rather than assumed.
+VM_UNIT_TEST_CASE(Shorebird_LoadVmcodeGoesThroughReadLinkHeader) {
+  LinkOracle::Install(nullptr);
+
+  const std::vector<uint8_t> header =
+      MakeHeader({{128, 52016}, {256, 52100}, {384, 52184}});
+
+  char path[] = "/tmp/fhp_vmcode_XXXXXX";
+  const int fd = mkstemp(path);
+  EXPECT(fd >= 0);
+  if (fd < 0) return;
+  // The header, then something standing in for the ELF that follows it.
+  const std::vector<uint8_t> tail(4096, 0x7f);
+  EXPECT(write(fd, header.data(), header.size()) ==
+         static_cast<ssize_t>(header.size()));
+  EXPECT(write(fd, tail.data(), tail.size()) ==
+         static_cast<ssize_t>(tail.size()));
+  close(fd);
+
+  EXPECT(Dart_ShorebirdLoadVmcode(path));
+  EXPECT(LinkOracle::shared() != nullptr);
+  EXPECT_EQ(static_cast<intptr_t>(3), LinkOracle::shared()->entry_count());
+  EXPECT(LinkOracle::shared()->HasPatch());
+
+  unlink(path);
+  LinkOracle::Install(nullptr);
+}
+
+// A header that pairs nothing is well-formed. It loads, and the return value
+// says there is nothing to link rather than that the file was bad.
+VM_UNIT_TEST_CASE(Shorebird_LoadVmcodeEmptyTableLoadsButHasNoPatch) {
+  LinkOracle::Install(nullptr);
+
+  const std::vector<uint8_t> header = MakeHeader({});
+  char path[] = "/tmp/fhp_vmcode_XXXXXX";
+  const int fd = mkstemp(path);
+  EXPECT(fd >= 0);
+  if (fd < 0) return;
+  EXPECT(write(fd, header.data(), header.size()) ==
+         static_cast<ssize_t>(header.size()));
+  close(fd);
+
+  EXPECT(!Dart_ShorebirdLoadVmcode(path));
+  EXPECT(LinkOracle::shared() != nullptr);
+  EXPECT(!LinkOracle::shared()->HasPatch());
+
+  unlink(path);
+  LinkOracle::Install(nullptr);
 }
 
 

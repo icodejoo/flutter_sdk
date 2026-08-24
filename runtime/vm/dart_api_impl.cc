@@ -7277,14 +7277,15 @@ DART_EXPORT bool Dart_ShorebirdLoadVmcode(const char* vmcode_path) {
   FILE* f = fopen(vmcode_path, "rb");
   if (f == nullptr) return false;
 
+  // The entry count sizes the read; parsing and installing is
+  // Shorebird_ReadLinkHeader's job. This used to do all of it inline, with its
+  // own 65536-entry bound that disagreed with LinkOracle's -- a file between the
+  // two limits was rejected here and accepted there. One reader, one bound.
   uint32_t n_entries = 0;
   if (fread(&n_entries, 4, 1, f) != 1) { fclose(f); return false; }
-  if (n_entries > 65536) { fclose(f); return false; }
+  // Only an overflow guard; LinkOracle applies the real limit.
+  if (n_entries > (SIZE_MAX - 4) / 8) { fclose(f); return false; }
 
-  // Read the whole header back and hand it to LinkOracle, which is how they
-  // consume this table: LinkOracle::shared() answers, per code offset, whether
-  // that function runs the base's native code or has to be simulated. Their
-  // deserializer queries it -- see runtime/vm/shorebird/shorebird.h.
   const size_t header_size = 4 + static_cast<size_t>(n_entries) * 8;
   std::unique_ptr<uint8_t[]> header(new uint8_t[header_size]);
   rewind(f);
@@ -7292,16 +7293,15 @@ DART_EXPORT bool Dart_ShorebirdLoadVmcode(const char* vmcode_path) {
   fclose(f);
   if (!header_read) return false;
 
-  std::unique_ptr<LinkOracle> oracle =
-      LinkOracle::fromBuffer(header.get(), header_size);
-  if (oracle == nullptr) return false;
-  LinkOracle::Install(std::move(oracle));
+  if (Shorebird_ReadLinkHeader(header.get(), header_size) == 0) return false;
 
   // Store the vmcode path; the Simulator will read and apply it lazily
   // when the first isolate creates its Simulator via Simulator::Current().
   Simulator::SetPendingVmcodeFile(vmcode_path);
 
-  return n_entries > 0;
+  // A well-formed header that pairs nothing is a patch in which every function
+  // changed -- loadable, but there is nothing to link.
+  return LinkOracle::shared()->HasPatch();
 #else
   return false;
 #endif
