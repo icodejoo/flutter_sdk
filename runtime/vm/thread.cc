@@ -1659,6 +1659,11 @@ void Thread::SetupDartMutatorStateDependingOnSnapshot(IsolateGroup* group) {
     if (dispatch_table != nullptr) {
       dispatch_table_array_ = dispatch_table->ArrayOrigin();
     }
+
+    // Shorebird's DD table. No origin bias, unlike the dispatch table above:
+    // their emitted sequence indexes it as table[dd_slot] with the slot folded
+    // straight into the load's immediate, so element 0 is the origin.
+    indirect_static_call_table_ = group->indirect_static_call_table();
 #define INIT_ENTRY_POINT(name)                                                 \
   if (object_store->name() != Object::null()) {                                \
     name##_entry_point_ = Function::EntryPointOf(object_store->name());        \

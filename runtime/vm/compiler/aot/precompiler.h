@@ -350,6 +350,11 @@ class Precompiler : public ValueObject {
   // function the table can dispatch to, which is what keeps them alive.
   void FinalizeIndirectStaticCallTable();
 
+  // Re-points each slot at its function's current Code. Must run after
+  // DiscardCodeObjects() and ProgramVisitor::Dedup(), which can leave a slot
+  // holding a discarded duplicate; serializing one of those is fatal.
+  void RefreshIndirectStaticCallTable();
+
   void ReplaceFunctionStaticCallEntries();
   void DropFunctions();
   void DropFields();

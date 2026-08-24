@@ -311,10 +311,18 @@ class ObjectPointerVisitor;
   /* is possible here and not for Thread only because the five ObjectStore   */ \
   /* fields CheckOffsets pins all live far earlier in this list, so nothing  */ \
   /* shifts underneath them.                                                 */ \
-  /* The name is borrowed from Thread::indirect_static_call_table_, which IS */ \
-  /* theirs (engine dSYM, by name). The ObjectStore field's own name is not  */ \
-  /* recoverable from a stripped gen_snapshot, so this spelling is ours.     */ \
-  RW(Array, indirect_static_call_table)                                        \
+  /* The name is theirs, and is recoverable after all: WriteRoots emits this */ \
+  /* whole list as a strtab (see EMIT_FIELD_NAME in app_snapshot.cc), so the */ \
+  /* field names sit in their gen_snapshot in list order. Theirs reads       */ \
+  /*   ... suspend_sync_star_at_yield_stub_, dispatch_table_code_entries_,   */ \
+  /*   indirect_static_call_table_code_entries_, selector_row_entries_,      */ \
+  /*   instructions_tables_ ...                                             */ \
+  /* which also confirms the position independently of the 0x810 offset.     */ \
+  /* ⚠️ selector_row_entries_ is a second Shorebird field we do not have, so */ \
+  /* everything past this point is one slot off theirs. That costs nothing   */ \
+  /* today -- no reproduction compares ObjectStore offsets past here -- but  */ \
+  /* it is the reason not to read a later field's offset off their binary.   */ \
+  RW(Array, indirect_static_call_table_code_entries)                           \
   RW(GrowableObjectArray, instructions_tables)                                 \
   RW(GrowableObjectArray, tag_table)                                           \
   RW(Array, obfuscation_map)                                                   \

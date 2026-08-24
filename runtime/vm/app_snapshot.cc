@@ -533,6 +533,7 @@ class Serializer : public ThreadStackResource {
   intptr_t GetDataSize() const;
 
   void WriteDispatchTable(const Array& entries);
+  void WriteIndirectStaticCallTable(const Array& entries);
 
   Heap* heap() const { return heap_; }
   Zone* zone() const { return zone_; }
@@ -777,6 +778,8 @@ class Deserializer : public ThreadStackResource {
                          const InstructionsTable& root_instruction_table,
                          intptr_t deferred_code_start_index,
                          intptr_t deferred_code_end_index);
+
+  void ReadIndirectStaticCallTable();
 
   intptr_t next_index() const { return next_ref_index_; }
   Heap* heap() const { return heap_; }
@@ -7228,6 +7231,20 @@ class ProgramSerializationRoots : public SerializationRoots {
         s->Push(dispatch_table_entries_.At(i));
       }
     }
+
+    // Shorebird: same reasoning one table over. A DD slot's Code is reachable
+    // only through this table when the call sites that used to name it have all
+    // been rewritten to dispatch through the slot, which is exactly what the
+    // IL pass does -- so without pushing these, the entry would be a reference
+    // to something the snapshot never wrote.
+    indirect_static_call_table_entries_ =
+        object_store_->indirect_static_call_table_code_entries();
+    if (!indirect_static_call_table_entries_.IsNull()) {
+      for (intptr_t i = 0; i < indirect_static_call_table_entries_.Length();
+           i++) {
+        s->Push(indirect_static_call_table_entries_.At(i));
+      }
+    }
 #endif
   }
 
@@ -7268,6 +7285,7 @@ class ProgramSerializationRoots : public SerializationRoots {
 
     // The dispatch table is serialized only for precompiled snapshots.
     s->WriteDispatchTable(dispatch_table_entries_);
+    s->WriteIndirectStaticCallTable(indirect_static_call_table_entries_);
   }
 
   virtual const CompressedStackMaps& canonicalized_stack_map_entries() const {
@@ -7279,6 +7297,7 @@ class ProgramSerializationRoots : public SerializationRoots {
   ObjectStore* const object_store_;
   const Snapshot::Kind snapshot_kind_;
   Array& dispatch_table_entries_ = Array::Handle();
+  Array& indirect_static_call_table_entries_ = Array::Handle();
 
 #define ONLY_IN_AOT(code) code
 #define DECLARE_FIELD(name, Type, init) Type& saved_##name##_ = Type::Handle();
@@ -7333,6 +7352,8 @@ class ProgramDeserializationRoots : public DeserializationRoots {
 
     // Deserialize dispatch table (when applicable)
     d->ReadDispatchTable();
+    // Shorebird: theirs is called from the same place, immediately after.
+    d->ReadIndirectStaticCallTable();
   }
 
   void PostLoad(Deserializer* d, const Array& refs) override {
@@ -8912,6 +8933,38 @@ static constexpr intptr_t kDispatchTableMaxRepeat =
 static constexpr intptr_t kDispatchTableIndexBase = kDispatchTableMaxRepeat + 1;
 #endif  // defined(DART_PRECOMPILER) || defined(DART_PRECOMPILED_RUNTIME)
 
+// Shorebird's DD table. Deliberately not the encoding WriteDispatchTable uses
+// below: no first-code-id base, no recent-entry window, no repeat runs, just a
+// length and one reference per slot. Their reader is the reason it can be that
+// plain -- it decodes an unsigned per entry and indexes refs directly, which
+// rules the compressed forms out.
+//
+// A zero reference is not writable here. Their reader treats zero as fatal
+// rather than as "absent", so the table this receives must already have a
+// sentinel in every slot no Code claimed -- Precompiler::FinalizeIndirect-
+// StaticCallTable is where that happens.
+void Serializer::WriteIndirectStaticCallTable(const Array& entries) {
+#if defined(DART_PRECOMPILER)
+  if (kind() != Snapshot::kFullAOT) return;
+
+  const intptr_t length = entries.IsNull() ? 0 : entries.Length();
+  ASSERT(length <= compiler::target::kWordMax);
+  WriteUnsigned(length);
+  if (length == 0) return;
+
+  Object& entry = Object::Handle(zone_);
+  for (intptr_t i = 0; i < length; i++) {
+    entry = entries.At(i);
+    const intptr_t id = RefId(entry.ptr());
+    // Would deserialize as a fatal zero. Reaching this means the sentinel fill
+    // was skipped or the Code was not pushed as a root, and both produce a
+    // snapshot that dies on load rather than here.
+    ASSERT(id != 0);
+    WriteUnsigned(id);
+  }
+#endif  // defined(DART_PRECOMPILER)
+}
+
 void Serializer::WriteDispatchTable(const Array& entries) {
 #if defined(DART_PRECOMPILER)
   if (kind() != Snapshot::kFullAOT) return;
@@ -9391,6 +9444,37 @@ DeserializationCluster* Deserializer::ReadCluster() {
   }
   FATAL("No cluster defined for cid %" Pd, cid);
   return nullptr;
+}
+
+// Shorebird. Transcribed from their engine: Deserializer::ReadIndirectStatic-
+// CallTable, declared at their app_snapshot.cc:1031 and inlined into their
+// 0x741f1c..0x74204c, which is where every step below was read off.
+//
+// The shape is much smaller than ReadDispatchTable's because the entries are
+// plain references rather than a delta encoding, and because there is no
+// deferred variant -- the table is complete when the object graph is.
+void Deserializer::ReadIndirectStaticCallTable() {
+#if defined(DART_PRECOMPILED_RUNTIME)
+  const intptr_t length = ReadUnsigned();
+  if (length == 0) return;
+
+  auto* const IG = isolate_group();
+  std::unique_ptr<uword[]> table(new uword[length]);
+
+  for (intptr_t i = 0; i < length; i++) {
+    const intptr_t ref = ReadUnsigned();
+    // Theirs branches a zero straight into an Assert::Fail rather than
+    // substituting a null-error entry the way ReadDispatchTable does. Keeping
+    // that is what makes a missing sentinel fail at the snapshot that caused
+    // it, instead of at the first call through the slot.
+    if (ref == 0) {
+      FATAL("Indirect static call table slot %" Pd " has no code", i);
+    }
+    table[i] = Code::RawCast(Ref(ref))->untag()->entry_point_;
+  }
+
+  IG->set_indirect_static_call_table(std::move(table), length);
+#endif  // defined(DART_PRECOMPILED_RUNTIME)
 }
 
 void Deserializer::ReadDispatchTable(
