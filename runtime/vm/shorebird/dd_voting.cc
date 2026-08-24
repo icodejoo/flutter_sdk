@@ -4,6 +4,7 @@
 
 #include "vm/shorebird/dd_voting.h"
 
+#include <algorithm>
 #include <cstring>
 #include <functional>
 
@@ -58,6 +59,14 @@ void FunctionKey::WriteToStream(BaseWriteStream* stream) const {
   // From FunctionKey::FromFunction disassembly: base-31 Horner evaluation.
   return num_fixed * 29791u + num_optional_positional * 961u +
          num_optional_named * 31u + num_type_params;
+}
+
+std::vector<intptr_t> DDSlotVoters::sorted_slot_ids() const {
+  std::vector<intptr_t> ids;
+  ids.reserve(slots_.size());
+  for (const auto& entry : slots_) ids.push_back(entry.first);
+  std::sort(ids.begin(), ids.end());
+  return ids;
 }
 
 /*static*/ FunctionKey FunctionKey::FromFunction(const Function& function) {

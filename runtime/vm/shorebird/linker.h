@@ -89,6 +89,19 @@ class ShorebirdLinker {
   // DDSlotVoters, reading from the same stream.
   void InitializeWithDDSlotMapping(std::unique_ptr<DDSlotMapping> mapping);
 
+  // Resolves every DD slot in dd_slot_voters_ by plurality vote over its
+  // voters, storing the outcome in resolution_.
+  //
+  // Called twice from Precompiler::DoCompileAll(). On the second call the first
+  // call's decisions are preserved rather than replaced, which is what keeps
+  // slot ownership stable across the two passes; a disagreement only logs
+  // "WOULD HAVE FLIPPED". No-op when no voters were supplied.
+  void ResolveDDSlots(Thread* thread, Zone* zone);
+
+  // Honours --print_dd_resolution_to, writing the per-slot outcome as TSV.
+  // Called at the end of ResolveDDSlots, so the file reflects the last pass.
+  void PrintDDResolutionIfRequested(Thread* thread, Zone* zone);
+
   // Accessors for tests and diagnostics. Return raw pointers — ownership stays
   // with the linker.
   const ClassTableLinkInfo* base_class_table() const {

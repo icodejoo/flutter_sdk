@@ -152,6 +152,11 @@ class DDSlotVoters {
   // The contiguous voter array.
   const std::vector<SlotVoter>& voters() const { return voters_; }
 
+  // Every slot id that has an entry, ascending. Sorted rather than exposing the
+  // map directly: iteration order of the underlying unordered_map is not stable
+  // across runs, and the resolution report and TSV are both per-slot output.
+  std::vector<intptr_t> sorted_slot_ids() const;
+
  private:
   // Contiguous storage; voters_[i] is the i-th recorded SlotVoter.
   std::vector<SlotVoter> voters_;

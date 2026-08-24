@@ -194,6 +194,14 @@ class DDFunctionIdentity {
 // the collection walk otherwise.
 bool WantsDDFunctionIdentity();
 
+// Writes a byte range through the embedder's file callbacks, warning rather
+// than crashing when the embedder registered none -- which is what their own
+// "requires Dart file callbacks (open/write/close)" message does. Shared by the
+// dumps that live outside this file.
+void WriteThroughFileCallbacks(const char* path,
+                               const void* data,
+                               intptr_t length);
+
 // Honour --print_dd_function_identity_to. `codes` is the serializer's code list
 // in index order; row i of the dump keys off position i here.
 void PrintDDFunctionIdentityIfRequested(Thread* thread,
