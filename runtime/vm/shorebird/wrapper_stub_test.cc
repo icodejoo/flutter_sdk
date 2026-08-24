@@ -673,6 +673,62 @@ ISOLATE_UNIT_TEST_CASE(StubCode_ShorebirdCallNativeThroughSafepointMatchesTheirB
   }
 }
 
+// Shorebird CallClangCodeWithSimulatorArgs, 38 instructions / 152 bytes, and the
+// first of their stubs we reproduce with **every** word identical. It touches no
+// Thread field -- only the Simulator register file and the C stack -- so the
+// Thread-layout divergence that costs the other stubs their last few words does
+// not apply, and nothing here needs deriving. Product and release emit the same
+// bytes, checked by diffing the stub out of both builds.
+ISOLATE_UNIT_TEST_CASE(StubCode_ShorebirdCallClangCodeMatchesTheirBytesExactly) {
+  const Code& stub = StubCode::CallClangCodeWithSimulatorArgs();
+  EXPECT_EQ(static_cast<intptr_t>(152), static_cast<intptr_t>(stub.Size()));
+  const uint32_t* w = reinterpret_cast<const uint32_t*>(stub.EntryPoint());
+
+  static const uint32_t kExpected[38] = {
+      0xa9bf7bfdu,  // [0]
+      0x910003fdu,  // [1]
+      0xf81f0fe1u,  // [2]
+      0xf9403c23u,  // [3]
+      0xf9407424u,  // [4]
+      0xcb030090u,  // [5]
+      0xf2400e1fu,  // [6]
+      0x540000a0u,  // [7]
+      0x91002084u,  // [8]
+      0x14000003u,  // [9]
+      0xa9ff4490u,  // [10]
+      0xa9bf47f0u,  // [11]
+      0xeb03009fu,  // [12]
+      0x54ffffacu,  // [13]
+      0xad480420u,  // [14]
+      0xad490c22u,  // [15]
+      0xad4a1424u,  // [16]
+      0xad4b1c26u,  // [17]
+      0xaa0003eau,  // [18]
+      0xa9442428u,  // [19]
+      0xa9431c26u,  // [20]
+      0xa9421424u,  // [21]
+      0xa9410c22u,  // [22]
+      0xa9400420u,  // [23]
+      0xd63f0140u,  // [24]
+      0xf85f03a8u,  // [25]
+      0xad080500u,  // [26]
+      0xad090d02u,  // [27]
+      0xad0a1504u,  // [28]
+      0xad0b1d06u,  // [29]
+      0xa9000500u,  // [30]
+      0xa9010d02u,  // [31]
+      0xa9021504u,  // [32]
+      0xa9031d06u,  // [33]
+      0xa9042508u,  // [34]
+      0x910003bfu,  // [35]
+      0xa8c17bfdu,  // [36]
+      0xd65f03c0u,  // [37]
+  };
+  for (intptr_t i = 0; i < 38; i++) {
+    EXPECT_EQ(kExpected[i], w[i]);
+  }
+}
+
 // The Sim->CPU config must report the real stub, not the empty range that stood in while
 // no stub existed. With a real range, EnsureStubPage maps a page and AllocateMetadata can
 // hand out a pad. This is also what puts a live reference from wrapper.cc into StubCode,

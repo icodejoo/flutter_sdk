@@ -1176,6 +1176,79 @@ void StubCodeCompiler::GenerateSimulatorCallNativeThroughSafepointStub() {
   __ ret(R19);
 }
 
+// Shorebird. Call real ARM64 code from inside the simulator: rebuild the
+// simulated stack arguments on the real C stack, load the argument registers
+// out of the simulator's register file, call, and write the results back.
+//
+// 38 instructions / 152 bytes, transcribed from their emitted stub. This is the
+// only Shorebird stub so far that touches no Thread field at all -- everything
+// it reads is either the Simulator register file or the C stack -- so it can be,
+// and is, byte-identical to theirs throughout.
+//
+// On entry x0 is the target and x1 the Simulator*.
+void StubCodeCompiler::GenerateCallClangCodeWithSimulatorArgsStub() {
+  constexpr intptr_t kSimReg = 8;           // registers_[r]  == r * 8
+  constexpr intptr_t kSimVRegBase = 0x100;  // vregisters_[v] == 0x100 + v * 16
+  constexpr intptr_t kSimVReg = 16;
+
+  __ stp(R29, R30, Address::Pair(CSP, -16, Address::PairPreIndex));
+  __ mov(R29, CSP);
+  // Park the Simulator* below the frame; the result write-back reloads it.
+  __ str(R1, Address(CSP, -16, Address::PreIndex), kEightBytes);
+
+  // The simulated stack arguments run from the simulated SP up to its FP.
+  __ ldr(R3, Address(R1, 15 * kSimReg), kEightBytes);
+  __ ldr(R4, Address(R1, 29 * kSimReg), kEightBytes);
+
+  // Copy them in 16-byte pairs, so an odd-8 span gets one slot of padding
+  // first -- the real stack has to stay 16-aligned.
+  Label copy, check;
+  __ sub(TMP, R4, Operand(R3));
+  __ tsti(TMP, Immediate(0xf));
+  __ b(&check, EQ);
+  __ AddImmediate(R4, 8);
+  __ b(&check);
+  __ Bind(&copy);
+  __ ldp(TMP, TMP2, Address::Pair(R4, -16, Address::PairPreIndex));
+  __ stp(TMP, TMP2, Address::Pair(CSP, -16, Address::PairPreIndex));
+  __ Bind(&check);
+  __ cmp(R4, Operand(R3));
+  __ b(&copy, GT);
+
+  __ fldp(V0, V1, Address::Pair(R1, kSimVRegBase + 0 * kSimVReg), kQWord);
+  __ fldp(V2, V3, Address::Pair(R1, kSimVRegBase + 2 * kSimVReg), kQWord);
+  __ fldp(V4, V5, Address::Pair(R1, kSimVRegBase + 4 * kSimVReg), kQWord);
+  __ fldp(V6, V7, Address::Pair(R1, kSimVRegBase + 6 * kSimVReg), kQWord);
+
+  // x0 holds the target, and x0/x1 are about to be overwritten with arguments.
+  __ mov(R10, R0);
+  __ ldp(R8, R9, Address::Pair(R1, 8 * kSimReg));
+  __ ldp(R6, R7, Address::Pair(R1, 6 * kSimReg));
+  __ ldp(R4, R5, Address::Pair(R1, 4 * kSimReg));
+  __ ldp(R2, R3, Address::Pair(R1, 2 * kSimReg));
+  __ ldp(R0, R1, Address::Pair(R1, 0 * kSimReg));
+  __ set_lr_state(compiler::LRState::Clobbered());
+  __ blr(R10);
+
+  __ ldr(R8, Address(R29, -16), kEightBytes);
+  __ fstp(V0, V1, Address::Pair(R8, kSimVRegBase + 0 * kSimVReg), kQWord);
+  __ fstp(V2, V3, Address::Pair(R8, kSimVRegBase + 2 * kSimVReg), kQWord);
+  __ fstp(V4, V5, Address::Pair(R8, kSimVRegBase + 4 * kSimVReg), kQWord);
+  __ fstp(V6, V7, Address::Pair(R8, kSimVRegBase + 6 * kSimVReg), kQWord);
+  __ stp(R0, R1, Address::Pair(R8, 0 * kSimReg));
+  __ stp(R2, R3, Address::Pair(R8, 2 * kSimReg));
+  __ stp(R4, R5, Address::Pair(R8, 4 * kSimReg));
+  __ stp(R6, R7, Address::Pair(R8, 6 * kSimReg));
+  // Stores x8 through x8 -- theirs does the same, and the base is consumed
+  // before the value matters.
+  __ stp(R8, R9, Address::Pair(R8, 8 * kSimReg));
+
+  __ mov(CSP, R29);
+  __ ldp(R29, R30, Address::Pair(CSP, 16, Address::PairPostIndex));
+  __ set_lr_state(compiler::LRState::OnEntry());
+  __ ret();
+}
+
 void StubCodeCompiler::GenerateDispatchTableNullErrorStub() {
   __ EnterStubFrame();
   __ SmiTag(DispatchTableNullErrorABI::kClassIdReg);
