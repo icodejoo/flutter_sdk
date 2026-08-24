@@ -54,8 +54,6 @@ ISOLATE_UNIT_TEST_CASE(StubCode_ShorebirdWrappersExist) {
 // exactly means this breaks loudly the moment that body lands, which is what
 // should happen: the assertion has to be updated in the same change that makes
 // it wrong. Sim->CPU no longer uses it and is checked against their real 28.
-static constexpr intptr_t kPlaceholderBodySize = Instr::kInstrSize;
-
 // The landing pad array is the half we can reproduce exactly today: their pad count
 // and pad size are both known, so pads * pad_size is a byte-level oracle.
 ISOLATE_UNIT_TEST_CASE(StubCode_ShorebirdWrapperPadArraysAreExact) {
@@ -65,8 +63,10 @@ ISOLATE_UNIT_TEST_CASE(StubCode_ShorebirdWrapperPadArraysAreExact) {
   EXPECT_EQ(static_cast<intptr_t>(2014), cpu_to_sim.num_wrappers_per_page);
   EXPECT_EQ(static_cast<intptr_t>(16112),
             cpu_to_sim.num_wrappers_per_page * cpu_to_sim.landing_pad_size);
+  // CPU->Sim carries their real body now too: 2014 pads plus 272 bytes.
+  EXPECT_EQ(static_cast<intptr_t>(272), cpu_to_sim.shared_body_size);
   EXPECT_EQ(cpu_to_sim.num_wrappers_per_page * cpu_to_sim.landing_pad_size +
-                kPlaceholderBodySize,
+                cpu_to_sim.shared_body_size,
             static_cast<intptr_t>(StubCode::TransitionDartToSimulatorIfNeeded().Size()));
 
   const Layout sim_to_cpu = Layout::fromTemplate<WrapperLayout<SimToCPUConfig>>();
@@ -117,6 +117,133 @@ ISOLATE_UNIT_TEST_CASE(StubCode_ShorebirdSimToCpuBodyMatchesTheirBytes) {
   EXPECT_EQ(0xb4000051u, w[4]);  // cbz  x17, +8
   EXPECT_EQ(0xd43625a0u, w[5]);  // brk  #0xb12d
   EXPECT_EQ(0xd61f0200u, w[6]);  // br   x16
+}
+
+// The 68 words of the CPU->Sim shared body. Unlike the Sim->CPU body, these were
+// transcribed from their *emitted* stub rather than from their generator: their
+// gen_snapshot writes every stub into the snapshot it produces and the ELF keeps
+// the names, so `objdump -d <snapshot>.so` prints
+// `<stub TransitionDartToSimulatorIfNeeded>` in full. WRAPPER_STUBS.md sections
+// 9 and 10 resolve every displacement in it to a named Thread or Simulator
+// field.
+//
+// 60 of the 68 are position independent and are pinned as literals. The other
+// eight encode a Thread offset; theirs sit at 0x8d8..0x900 mid-struct and ours
+// are appended, so those are re-derived from the offset accessors instead. A
+// literal there would break the moment anyone adds a Thread field, and would be
+// pinning our layout rather than their instruction.
+ISOLATE_UNIT_TEST_CASE(StubCode_ShorebirdCpuToSimBodyMatchesTheirBytes) {
+  using Layout = WrapperAllocator::Layout;
+  const Layout l = Layout::fromTemplate<WrapperLayout<CPUToSimConfig>>();
+
+  // Their body is 272 bytes; ASSERT_EQUAL in the generator is compiled out of a
+  // product build, so the size is pinned here.
+  EXPECT_EQ(static_cast<intptr_t>(272), l.shared_body_size);
+  EXPECT_EQ(l.num_wrappers_per_page * l.landing_pad_size + l.shared_body_size,
+            static_cast<intptr_t>(
+                StubCode::TransitionDartToSimulatorIfNeeded().Size()));
+
+  const uword body_start =
+      StubCode::TransitionDartToSimulatorIfNeeded().EntryPoint() +
+      l.num_wrappers_per_page * l.landing_pad_size;
+  const uint32_t* w = reinterpret_cast<const uint32_t*>(body_start);
+
+  static const uint32_t kExpected[68] = {
+      0xd2900011u,  // [0]
+      0x8b110210u,  // [1]
+      0xf940020bu,  // [2]
+      0u,  // [3] derived below
+      0xb4000051u,  // [4]
+      0xd61f0160u,  // [5]
+      0u,  // [6] derived below
+      0xf940114au,  // [7]
+      0xf901894bu,  // [8]
+      0xf901894bu,  // [9]
+      0xf9003d4fu,  // [10]
+      0xa909d153u,  // [11]
+      0xa90ad955u,  // [12]
+      0xa90be157u,  // [13]
+      0xa90ce959u,  // [14]
+      0xa90df15bu,  // [15]
+      0xa90ef95du,  // [16]
+      0x910003f0u,  // [17]
+      0xf9007d50u,  // [18]
+      0xad0c2548u,  // [19]
+      0xad0d2d4au,  // [20]
+      0xad0e354cu,  // [21]
+      0xad0f3d4eu,  // [22]
+      0u,  // [23] derived below
+      0xf100061fu,  // [24]
+      0x54000040u,  // [25]
+      0xd4200000u,  // [26]
+      0xd2400210u,  // [27]
+      0u,  // [28] derived below
+      0u,  // [29] derived below
+      0x9100021fu,  // [30]
+      0x910343fdu,  // [31]
+      0xa9000540u,  // [32]
+      0xa9010d42u,  // [33]
+      0xa9021544u,  // [34]
+      0xa9031d46u,  // [35]
+      0xa9042548u,  // [36]
+      0xad080540u,  // [37]
+      0xad090d42u,  // [38]
+      0xad0a1544u,  // [39]
+      0xad0b1d46u,  // [40]
+      0xaa0a03e0u,  // [41]
+      0xd2800001u,  // [42]
+      0u,  // [43] derived below
+      0xd63f0200u,  // [44]
+      0xaa0003eau,  // [45]
+      0xf9403d4fu,  // [46]
+      0xa949d153u,  // [47]
+      0xa94ad955u,  // [48]
+      0xa94be157u,  // [49]
+      0xa94ce959u,  // [50]
+      0xa94df15bu,  // [51]
+      0xa94ef95du,  // [52]
+      0xf9407d50u,  // [53]
+      0x9100021fu,  // [54]
+      0xad4c2548u,  // [55]
+      0xad4d2d4au,  // [56]
+      0xad4e354cu,  // [57]
+      0xad4f3d4eu,  // [58]
+      0u,  // [59] derived below
+      0xf100021fu,  // [60]
+      0x54000040u,  // [61]
+      0xd4200000u,  // [62]
+      0xd2400210u,  // [63]
+      0u,  // [64] derived below
+      0x3dc04140u,  // [65]
+      0xa9400540u,  // [66]
+      0xd65f03c0u,  // [67]
+  };
+
+  // ldr/str Xt, [THR, #off]: 64-bit scaled unsigned immediate, imm12 = off / 8.
+  auto ldst_thr = [](uint32_t base, intptr_t off, uint32_t rt) {
+    return base | (static_cast<uint32_t>(off / 8) << 10) |
+           (static_cast<uint32_t>(THR) << 5) | rt;
+  };
+  constexpr uint32_t kLdr = 0xf9400000u;
+  constexpr uint32_t kStr = 0xf9000000u;
+
+  EXPECT_EQ(ldst_thr(kLdr, Thread::is_simulating_offset(), 17), w[3]);
+  EXPECT_EQ(ldst_thr(kLdr, compiler::target::Thread::isolate_offset(), 10), w[6]);
+  EXPECT_EQ(ldst_thr(kLdr, Thread::dart_state_is_on_cpu_offset(), 16), w[23]);
+  EXPECT_EQ(ldst_thr(kStr, Thread::dart_state_is_on_cpu_offset(), 16), w[28]);
+  EXPECT_EQ(ldst_thr(kLdr, Thread::simulator_csp_offset(), 16), w[29]);
+  EXPECT_EQ(ldst_thr(kLdr, Thread::simulator_execute_offset(), 16), w[43]);
+  EXPECT_EQ(ldst_thr(kLdr, Thread::dart_state_is_on_cpu_offset(), 16), w[59]);
+  EXPECT_EQ(ldst_thr(kStr, Thread::dart_state_is_on_cpu_offset(), 16), w[64]);
+
+  // The same expression with their offsets reproduces their words, which is
+  // what says the eight above differ only in the displacement field.
+  EXPECT_EQ(0xf9446f51u, ldst_thr(kLdr, 0x8d8, 17));
+
+  for (intptr_t i = 0; i < 68; i++) {
+    if (kExpected[i] == 0u) continue;  // checked by derivation above
+    EXPECT_EQ(kExpected[i], w[i]);
+  }
 }
 
 // The Sim->CPU config must report the real stub, not the empty range that stood in while
