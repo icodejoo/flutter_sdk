@@ -729,6 +729,112 @@ ISOLATE_UNIT_TEST_CASE(StubCode_ShorebirdCallClangCodeMatchesTheirBytesExactly) 
   }
 }
 
+// Shorebird SimulatorEnterSafepoint / SimulatorExitSafepoint: 73 instructions /
+// 292 bytes each, and the two differ in exactly one word -- which cached leaf
+// entry point they load -- so one checker serves both. 72 of 73 are identical to
+// theirs; the odd one out is that load, and only its displacement differs.
+//
+// Product and release emit the same bytes, checked by diffing the stubs out of
+// both builds before pinning anything.
+static void CheckSimulatorSafepointStub(const Code& stub,
+                                        intptr_t entry_point_offset) {
+  EXPECT_EQ(static_cast<intptr_t>(292), static_cast<intptr_t>(stub.Size()));
+  const uint32_t* w = reinterpret_cast<const uint32_t*>(stub.EntryPoint());
+
+  static const uint32_t kExpected[73] = {
+      0xa9bf79fdu,  // [0]
+      0xaa0f03fdu,  // [1]
+      0xadbf7dfeu,  // [2]
+      0xadbf75fcu,  // [3]
+      0xadbf6dfau,  // [4]
+      0xadbf65f8u,  // [5]
+      0xadbf5df6u,  // [6]
+      0xadbf55f4u,  // [7]
+      0xadbf4df2u,  // [8]
+      0xadbf45f0u,  // [9]
+      0xadbf3deeu,  // [10]
+      0xadbf35ecu,  // [11]
+      0xadbf2deau,  // [12]
+      0xadbf25e8u,  // [13]
+      0xadbf1de6u,  // [14]
+      0xadbf15e4u,  // [15]
+      0xadbf0de2u,  // [16]
+      0xadbf05e0u,  // [17]
+      0xa9bf79fcu,  // [18]
+      0xa9bf6dfau,  // [19]
+      0xa9bf65f8u,  // [20]
+      0xa9bf5df6u,  // [21]
+      0xa9bf55f4u,  // [22]
+      0xa9bf4df1u,  // [23]
+      0xa9bf41eeu,  // [24]
+      0xa9bf35ecu,  // [25]
+      0xa9bf2deau,  // [26]
+      0xa9bf25e8u,  // [27]
+      0xa9bf1de6u,  // [28]
+      0xa9bf15e4u,  // [29]
+      0xa9bf0de2u,  // [30]
+      0xa9bf05e0u,  // [31]
+      0x910003f3u,  // [32]
+      0xaa0f03f4u,  // [33]
+      0x927cedefu,  // [34]
+      0x910001ffu,  // [35]
+      0u,  // [36]  derived
+      0xd43625c0u,  // [37]
+      0xaa1403efu,  // [38]
+      0x9100027fu,  // [39]
+      0xa8c105e0u,  // [40]
+      0xa8c10de2u,  // [41]
+      0xa8c115e4u,  // [42]
+      0xa8c11de6u,  // [43]
+      0xa8c125e8u,  // [44]
+      0xa8c12deau,  // [45]
+      0xa8c135ecu,  // [46]
+      0xa8c141eeu,  // [47]
+      0xa8c14df1u,  // [48]
+      0xa8c155f4u,  // [49]
+      0xa8c15df6u,  // [50]
+      0xa8c165f8u,  // [51]
+      0xa8c16dfau,  // [52]
+      0xa8c179fcu,  // [53]
+      0xacc105e0u,  // [54]
+      0xacc10de2u,  // [55]
+      0xacc115e4u,  // [56]
+      0xacc11de6u,  // [57]
+      0xacc125e8u,  // [58]
+      0xacc12deau,  // [59]
+      0xacc135ecu,  // [60]
+      0xacc13deeu,  // [61]
+      0xacc145f0u,  // [62]
+      0xacc14df2u,  // [63]
+      0xacc155f4u,  // [64]
+      0xacc15df6u,  // [65]
+      0xacc165f8u,  // [66]
+      0xacc16dfau,  // [67]
+      0xacc175fcu,  // [68]
+      0xacc17dfeu,  // [69]
+      0xaa1d03efu,  // [70]
+      0xa8c179fdu,  // [71]
+      0xd65f03c0u,  // [72]
+  };
+
+  EXPECT_EQ(0xf9400000u |
+                (static_cast<uint32_t>(entry_point_offset / 8) << 10) |
+                (static_cast<uint32_t>(THR) << 5) | 5u,
+            w[36]);
+
+  for (intptr_t i = 0; i < 73; i++) {
+    if (kExpected[i] == 0u) continue;
+    EXPECT_EQ(kExpected[i], w[i]);
+  }
+}
+
+ISOLATE_UNIT_TEST_CASE(StubCode_ShorebirdSafepointStubsMatchTheirBytes) {
+  CheckSimulatorSafepointStub(StubCode::SimulatorEnterSafepoint(),
+                              Thread::EnterSafepoint_entry_point_offset());
+  CheckSimulatorSafepointStub(StubCode::SimulatorExitSafepoint(),
+                              Thread::ExitSafepoint_entry_point_offset());
+}
+
 // The Sim->CPU config must report the real stub, not the empty range that stood in while
 // no stub existed. With a real range, EnsureStubPage maps a page and AllocateMetadata can
 // hand out a pad. This is also what puts a live reference from wrapper.cc into StubCode,
