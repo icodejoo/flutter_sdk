@@ -54,6 +54,11 @@ DEFINE_FLAG(charp,
             nullptr,
             "Print dispatch table link debug information to the given file");
 
+DEFINE_FLAG(charp,
+            print_dd_function_identity_to,
+            nullptr,
+            "Print DD function identity table to the given file");
+
 // Declared, never read -- and that is not an omission on our side. Their own
 // arm64 gen_snapshot never reads it either: the flag has zero code references
 // (verified two ways, see spikes/shorebird_linkinfo_oracle/scripts/xref.py),
@@ -429,6 +434,64 @@ void PrintDispatchTableLinkInfoIfRequested(
   if (FLAG_print_dispatch_table_link_debug_info_to != nullptr) {
     info->WriteDebugInfoToFile(FLAG_print_dispatch_table_link_debug_info_to);
   }
+}
+
+void DDFunctionIdentity::WriteToStream(BaseWriteStream* stream) const {
+  stream->WriteUnsigned<intptr_t>(static_cast<intptr_t>(rows_.size()));
+  for (const DDFunctionIdentityRow& row : rows_) {
+    stream->WriteUnsigned<intptr_t>(row.index);
+    row.key.WriteToStream(stream);
+  }
+  // No trailing scalar, like the dispatch table.
+}
+
+void DDFunctionIdentity::WriteToFile(const char* path) const {
+  MallocWriteStream stream(/*initial_size=*/64 * KB);
+  WriteToStream(&stream);
+
+  CallbackFile file(path);
+  if (file.is_open()) {
+    file.Write(stream.buffer(), stream.bytes_written());
+  }
+}
+
+bool WantsDDFunctionIdentity() {
+  return FLAG_print_dd_function_identity_to != nullptr;
+}
+
+void PrintDDFunctionIdentityIfRequested(Thread* thread,
+                                        const GrowableArray<CodePtr>& codes) {
+  if (!WantsDDFunctionIdentity()) return;
+
+  Zone* zone = thread->zone();
+  auto& code = Code::Handle(zone);
+  auto& owner = Object::Handle(zone);
+  auto& function = Function::Handle(zone);
+  auto& cls = Class::Handle(zone);
+
+  std::vector<DDFunctionIdentityRow> rows;
+  rows.reserve(codes.length());
+
+  for (intptr_t i = 0; i < codes.length(); i++) {
+    code = codes[i];
+
+    // Three-way split on Code::owner(), which is exactly the discriminator the
+    // measured row predicate needs: a Class for allocation stubs, a Type for
+    // type-test stubs, null for the remaining VM stubs, otherwise a Function.
+    if (code.IsStubCode() || code.IsTypeTestStubCode()) continue;
+
+    owner = code.owner();
+    if (code.IsAllocationStubCode()) {
+      cls ^= owner.ptr();
+      rows.push_back({i, FunctionKey::ForAllocStub(cls)});
+    } else if (owner.IsFunction()) {
+      function ^= owner.ptr();
+      rows.push_back({i, FunctionKey::FromFunction(function)});
+    }
+  }
+
+  DDFunctionIdentity info(std::move(rows));
+  info.WriteToFile(FLAG_print_dd_function_identity_to);
 }
 
 }  // namespace dart
