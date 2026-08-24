@@ -33,6 +33,12 @@ namespace dart {
 // `RunTargetFromPatchOffset`, and `Deserializer::WrapperForRunTarget`
 // (`app_snapshot.cc:894`, called from 944/951/993) turns the answer into the
 // entry-point wrapper that `WrapperAllocator::AllocateMetadata` hands out.
+// The base snapshot's instruction image bounds. Set by
+// Shorebird_SetBaseSnapshots; zero until then. Their DWARF names the first of
+// these BaseSnapshotInstructions (runtime/vm/shorebird.cc:161).
+uword BaseSnapshotInstructions();
+uword BaseSnapshotInstructionsEnd();
+
 class LinkOracle {                                         // their :27
  public:
   // their :77. A 4-byte enum, not a bool: the DWARF gives the underlying type

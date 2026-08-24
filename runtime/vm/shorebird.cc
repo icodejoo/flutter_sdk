@@ -9,6 +9,7 @@
 #include "vm/shorebird/shorebird.h"
 
 #include "include/dart_api.h"
+#include "vm/image_snapshot.h"
 
 #include <cstring>
 #include <utility>
@@ -146,6 +147,21 @@ static const uint8_t* base_app_snapshot_data = nullptr;
 static const uint8_t* base_app_snapshot_instructions = nullptr;
 static const uint8_t* base_vm_snapshot_data = nullptr;
 static const uint8_t* base_vm_snapshot_instructions = nullptr;
+
+// Their name, from the DWARF (runtime/vm/shorebird.cc:161), returning uword.
+// The base instructions image starts at its own buffer: upstream's
+// ImageReader::GetBareInstructionsAt(0) is exactly `instructions_image + 0`.
+uword BaseSnapshotInstructions() {
+  return reinterpret_cast<uword>(base_app_snapshot_instructions);
+}
+
+// The other end of the same range. Upstream's GetBareInstructionsEnd, which
+// needs only the instructions image -- no data image, no ImageReader state.
+uword BaseSnapshotInstructionsEnd() {
+  if (base_app_snapshot_instructions == nullptr) return 0;
+  Image image(base_app_snapshot_instructions);
+  return reinterpret_cast<uword>(image.object_start()) + image.object_size();
+}
 
 static bool BaseSnapshotsAreSet() {
   return base_app_snapshot_data != nullptr &&
