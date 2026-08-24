@@ -167,6 +167,7 @@ namespace dart {
   V(SimulatorCallNoScopeNative)                                                \
   V(SimulatorCallToRuntime)                                                    \
   V(ResumeOnSimulator)                                                         \
+  V(SimulatorCallNativeThroughSafepoint)                                       \
   V(InitStaticField)                                                           \
   V(InitLateStaticField)                                                       \
   V(InitLateFinalStaticField)                                                  \

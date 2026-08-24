@@ -1244,6 +1244,88 @@ void StubCodeCompiler::GenerateResumeOnSimulatorStub() {
   GenerateEnterSimulator(assembler, /*source=*/1, /*duplicate_pc_store=*/false);
 }
 
+// Shorebird. Cross the safepoint the way an FFI leaf call does, but trap into
+// the simulator instead of calling native code. 42 instructions / 168 bytes,
+// transcribed from their emitted stub.
+//
+// The ldxr/stxr pair is upstream's compare-and-swap on Thread::safepoint_state_,
+// but the slow path differs: upstream loads enter_safepoint_stub_ and then digs
+// the entry point out of that Code object, two loads; Shorebird caches the entry
+// point in the Thread and needs one. That is why this is written out rather than
+// delegated to Assembler::EnterFullSafepoint.
+static void GenerateSimulatorSafepointTransition(Assembler* assembler,
+                                                 bool entering,
+                                                 intptr_t entry_point_offset) {
+  Label retry, slow_path, done;
+  const uword from = entering
+                         ? target::Thread::native_safepoint_state_unacquired()
+                         : target::Thread::native_safepoint_state_acquired();
+  const uword to = entering
+                       ? target::Thread::native_safepoint_state_acquired()
+                       : target::Thread::native_safepoint_state_unacquired();
+
+  __ movz(TMP2, Immediate(target::Thread::safepoint_state_offset()), 0);
+  __ add(TMP2, THR, Operand(TMP2));
+  __ Bind(&retry);
+  __ ldxr(R10, TMP2);
+  __ CompareImmediate(R10, from);
+  __ b(&slow_path, NE);
+  __ movz(R10, Immediate(to), 0);
+  __ stxr(TMP, R10, TMP2);
+  __ cbz(&done, TMP);
+  __ b(&retry);
+  __ Bind(&slow_path);
+  __ ldr(TMP2, Address(THR, entry_point_offset), kEightBytes);
+  __ blr(TMP2);
+  __ Bind(&done);
+}
+
+void StubCodeCompiler::GenerateSimulatorCallNativeThroughSafepointStub() {
+  // LR is parked in a callee-saved register because the safepoint slow paths
+  // below are real calls; the stub returns through it rather than through LR.
+  __ mov(R19, R30);
+  // From here LR is dead: the slow paths below are real calls and the stub
+  // returns through R19. Declaring it once keeps the two paths into each
+  // safepoint label in agreement, which the assembler checks at Bind.
+  __ set_lr_state(compiler::LRState::Clobbered());
+
+  __ LoadImmediate(R10, target::Thread::exit_through_ffi());
+  __ str(FP, Address(THR, target::Thread::top_exit_frame_info_offset()),
+         kEightBytes);
+  __ str(R10, Address(THR, target::Thread::exit_through_ffi_offset()),
+         kEightBytes);
+  __ str(R9, Address(THR, target::Thread::vm_tag_offset()), kEightBytes);
+  __ LoadImmediate(R10, target::Thread::native_execution_state());
+  __ str(R10, Address(THR, target::Thread::execution_state_offset()),
+         kEightBytes);
+
+  GenerateSimulatorSafepointTransition(
+      assembler, /*entering=*/true,
+      dart::Thread::enter_safepoint_entry_point_offset());
+
+  __ mov(R25, CSP);
+  __ mov(CSP, SPREG);
+  __ brk(Instr::kCallNativeThroughSafepointOnCPUCode);
+  __ mov(SPREG, CSP);
+  __ mov(CSP, R25);
+
+  GenerateSimulatorSafepointTransition(
+      assembler, /*entering=*/false,
+      dart::Thread::exit_safepoint_entry_point_offset());
+
+  __ LoadImmediate(R10, VMTag::kDartTagId);
+  __ str(R10, Address(THR, target::Thread::vm_tag_offset()), kEightBytes);
+  __ LoadImmediate(R10, target::Thread::generated_execution_state());
+  __ str(R10, Address(THR, target::Thread::execution_state_offset()),
+         kEightBytes);
+  __ str(ZR, Address(THR, target::Thread::top_exit_frame_info_offset()),
+         kEightBytes);
+  __ LoadImmediate(R10, 0);
+  __ str(R10, Address(THR, target::Thread::exit_through_ffi_offset()),
+         kEightBytes);
+  __ ret(R19);
+}
+
 void StubCodeCompiler::GenerateDispatchTableNullErrorStub() {
   __ EnterStubFrame();
   __ SmiTag(DispatchTableNullErrorABI::kClassIdReg);
