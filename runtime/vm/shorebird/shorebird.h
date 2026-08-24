@@ -38,6 +38,8 @@ namespace dart {
 // these BaseSnapshotInstructions (runtime/vm/shorebird.cc:161).
 uword BaseSnapshotInstructions();
 uword BaseSnapshotInstructionsEnd();
+const uint8_t* BaseSnapshotData();
+const uint8_t* BaseSnapshotInstructionsBuffer();
 
 class LinkOracle {                                         // their :27
  public:
