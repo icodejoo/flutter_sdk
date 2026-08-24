@@ -148,6 +148,15 @@ static const uint8_t* base_app_snapshot_instructions = nullptr;
 static const uint8_t* base_vm_snapshot_data = nullptr;
 static const uint8_t* base_vm_snapshot_instructions = nullptr;
 
+// The raw mappings Shorebird_SetBaseSnapshots was handed. The isolate ones are
+// the pair a base instructions table has to be built over.
+const uint8_t* BaseSnapshotData() {
+  return base_app_snapshot_data;
+}
+const uint8_t* BaseSnapshotInstructionsBuffer() {
+  return base_app_snapshot_instructions;
+}
+
 // Their name, from the DWARF (runtime/vm/shorebird.cc:161), returning uword.
 // The base instructions image starts at its own buffer: upstream's
 // ImageReader::GetBareInstructionsAt(0) is exactly `instructions_image + 0`.
