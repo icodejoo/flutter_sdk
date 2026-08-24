@@ -169,25 +169,52 @@ class DDSlotVoters {
 // Produced by the closed aot-tools.dill after running the voting algorithm.
 // We receive it from a file that may also contain DDSlotVoters before it.
 //
-// From Ghidra template params: make_unique<DDSlotMapping>(
-//     unordered_map<long,long>, unordered_map<long,long>)
-// Two maps: plausibly base_slot → patch_slot and patch_slot → base_slot.
-// Direction not established from recon.
+// From make_unique<DDSlotMapping>(unordered_map<long,long>,
+// unordered_map<long,long>): two maps. Their operator new asks for 0x50 = 80
+// bytes, which is exactly two 40-byte libc++ hash tables and no other member,
+// so these two maps are the whole object.
 //
-// ReadFromStream is a STUB in this slice — the wire format has not been
-// disassembled. It sets *ok=false unconditionally. TODO(slice-2c): implement
-// once the disassembly of 0x100198fb0 is done.
+// Wire format, from DDSlotMapping::ReadFromStream at 0x100198fb0 (664 bytes):
+//
+//     N = varint
+//     repeat N times:
+//         a = varint;  b = varint;  c = varint
+//         map_a[a] = b
+//         if (c >= 1)  map_b[c] = b
+//
+// No magic and no version: it continues the stream DDSlotVoters left off in,
+// and the disassembly reads a varint as its very first action.
+//
+// An earlier guess recorded here — "plausibly base_slot → patch_slot and
+// patch_slot → base_slot" — is REFUTED by that loop. The two maps do not point
+// at each other; they share the same value column b, so they are two different
+// keys addressing one value. Whatever a and c are, they are alternative
+// identities for the same b.
+//
+// What a, b and c MEAN is deliberately not asserted here. The nearby evidence
+// (DDTableBuilder::VisitCode looks up a Function's kernel_offset_ in a
+// long→long map and treats the result as a table index) suggests one of these
+// maps is kernel_offset → slot, but VisitCode reaches its map through a pointer
+// this code has not yet traced to a DDSlotMapping, so naming the columns would
+// be a guess. Shape is established; semantics are not.
 class DDSlotMapping {
  public:
   // Reads a DDSlotMapping from *stream. Returns true on success.
-  // STUB: always returns false in this slice.
   bool ReadFromStream(ReadStream* stream);
 
   size_t size() const { return map_a_.size(); }
 
+  // Accessors exist for tests: size() alone cannot distinguish a reader that
+  // put the right count of wrong pairs in the map from a correct one.
+  const std::unordered_map<long, long>& map_a() const { return map_a_; }
+  const std::unordered_map<long, long>& map_b() const { return map_b_; }
+
  private:
-  std::unordered_map<long, long> map_a_;  // direction TBD
-  std::unordered_map<long, long> map_b_;  // direction TBD
+  // Keyed by wire column a; value is column b. Every row contributes.
+  std::unordered_map<long, long> map_a_;
+  // Keyed by wire column c; value is the same column b. Rows with c == 0 are
+  // skipped, so this map is a subset of map_a_'s rows under a different key.
+  std::unordered_map<long, long> map_b_;
 };
 
 // DDSlotResolution: the output of ResolveDDSlots. Holds the per-slot winner

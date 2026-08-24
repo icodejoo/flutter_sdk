@@ -715,15 +715,93 @@ VM_UNIT_TEST_CASE(ShorebirdLinker_BogusVotersDoesNotPopulate) {
   EXPECT(linker->dd_slot_voters() == nullptr);
 }
 
-// DDSlotMapping::ReadFromStream is a documented stub. Pin that it returns false
-// so the gen_snapshot non-voters branch is known to reject rather than silently
-// succeed. When slice-2c implements it, this test is the tripwire that says so.
-VM_UNIT_TEST_CASE(DDSlotMapping_ReadFromStreamIsStillAStub) {
-  const uint8_t bytes[8] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
-  ReadStream rs(bytes, sizeof(bytes));
+// --- DDSlotMapping (--dd_slot_mapping, second section of the file) ----------
+//
+// HONEST LIMIT, read this before trusting the three tests below. Unlike
+// DDSlotVoters, there is NO independent oracle for this format: they ship no
+// .dd_slot_mapping fixture, and the writer is inside the closed aot-tools.dill.
+// The row layout asserted here is my reading of their reader at 0x100198fb0,
+// so these tests prove the reader matches the DOCUMENTED format — they cannot
+// prove the documented format matches THEIR writer. The varint codec itself is
+// not hand-rolled: WriteUnsigned<intptr_t> is the exact counterpart of the
+// ReadUnsigned<intptr_t> under test, so only the row layout is authored here.
+// The load-bearing check remains feeding a real mapping file through it.
+
+// Three rows, one of which has c == 0 and must therefore land in map_a only.
+// Every key and every value is asserted by name: a size-only test passes on a
+// reader that builds the right NUMBER of wrong pairs, and the specific bug this
+// guards against — transposing b and c — keeps all three sizes correct.
+VM_UNIT_TEST_CASE(DDSlotMapping_RoundTrip_ThreeRows_OneWithoutSecondKey) {
+  MallocWriteStream ws(256);
+  ws.WriteUnsigned<intptr_t>(3);  // num_rows
+  ws.WriteUnsigned<intptr_t>(10); ws.WriteUnsigned<intptr_t>(100);
+  ws.WriteUnsigned<intptr_t>(55);
+  ws.WriteUnsigned<intptr_t>(20); ws.WriteUnsigned<intptr_t>(200);
+  ws.WriteUnsigned<intptr_t>(0);   // c == 0 → no map_b entry
+  ws.WriteUnsigned<intptr_t>(30); ws.WriteUnsigned<intptr_t>(300);
+  ws.WriteUnsigned<intptr_t>(77);
+
+  ReadStream rs(ws.buffer(), ws.bytes_written());
+  DDSlotMapping mapping;
+  EXPECT(mapping.ReadFromStream(&rs));
+
+  // Constrains consumption, not values: catches a reader that stops early or
+  // leaves trailing bytes unread.
+  EXPECT_EQ(0, rs.PendingBytes());
+
+  // find() rather than at(): a missing key must surface as a readable EXPECT
+  // failure. at() throws, which aborts the process (exit 134) and reports
+  // neither which key was absent nor which assertion was under test. Verified
+  // by negative control — with map_b keyed by b instead of c, the at() form
+  // aborted while this form fails the named assertion below.
+  auto lookup = [](const std::unordered_map<long, long>& m, long k) -> long {
+    auto it = m.find(k);
+    return it == m.end() ? -1L : it->second;
+  };
+
+  EXPECT_EQ(static_cast<size_t>(3), mapping.map_a().size());
+  EXPECT_EQ(100L, lookup(mapping.map_a(), 10));
+  EXPECT_EQ(200L, lookup(mapping.map_a(), 20));
+  EXPECT_EQ(300L, lookup(mapping.map_a(), 30));
+
+  // Two entries, not three: the c == 0 row is skipped. Keyed by c, valued by
+  // the SAME b as map_a — the two maps are not inverses of each other.
+  EXPECT_EQ(static_cast<size_t>(2), mapping.map_b().size());
+  EXPECT_EQ(100L, lookup(mapping.map_b(), 55));
+  EXPECT_EQ(300L, lookup(mapping.map_b(), 77));
+  EXPECT(mapping.map_b().find(0) == mapping.map_b().end());
+  // If b and c were transposed, map_b would be keyed 100/300 instead of 55/77.
+  EXPECT(mapping.map_b().find(200) == mapping.map_b().end());
+}
+
+// A count far larger than the buffer can hold must be rejected before any
+// allocation. The bound is a runtime check rather than an ASSERT precisely so
+// that it survives Release, where a bogus count would otherwise reach the map.
+VM_UNIT_TEST_CASE(DDSlotMapping_RejectsImplausibleRowCount) {
+  MallocWriteStream ws(64);
+  ws.WriteUnsigned<intptr_t>(100000);  // claims 100k rows
+  ws.WriteUnsigned<intptr_t>(1);       // ...with 3 bytes of payload
+  ws.WriteUnsigned<intptr_t>(2);
+  ws.WriteUnsigned<intptr_t>(3);
+
+  ReadStream rs(ws.buffer(), ws.bytes_written());
   DDSlotMapping mapping;
   EXPECT(!mapping.ReadFromStream(&rs));
-  EXPECT_EQ(static_cast<size_t>(0), mapping.size());
+  EXPECT_EQ(static_cast<size_t>(0), mapping.map_a().size());
+}
+
+// A count that passes the plausibility bound but runs off the end mid-way. This
+// is the case the count check alone cannot catch, so the per-row guard has to.
+VM_UNIT_TEST_CASE(DDSlotMapping_RejectsTruncatedRow) {
+  MallocWriteStream ws(64);
+  ws.WriteUnsigned<intptr_t>(2);  // two rows promised
+  ws.WriteUnsigned<intptr_t>(10); ws.WriteUnsigned<intptr_t>(100);
+  ws.WriteUnsigned<intptr_t>(55);
+  ws.WriteUnsigned<intptr_t>(20);  // second row starts and stops
+
+  ReadStream rs(ws.buffer(), ws.bytes_written());
+  DDSlotMapping mapping;
+  EXPECT(!mapping.ReadFromStream(&rs));
 }
 
 // --- DD function identity (--print_dd_function_identity_to) ------------------
