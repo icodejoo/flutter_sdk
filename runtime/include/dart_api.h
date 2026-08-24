@@ -4346,5 +4346,44 @@ DART_EXPORT void Dart_SetDwarfStackTraceFootnoteCallback(
  */
 DART_EXPORT bool Dart_ShorebirdLoadVmcode(const char* vmcode_path);
 
+/**
+ * Shorebird: hand the VM the base snapshot the running patch was linked
+ * against.
+ *
+ * Called once per process, before any patch is loaded. The four mappings are
+ * the ones the embedder already holds for the unpatched app; the VM keeps the
+ * pointers, not copies, so they have to outlive the isolate group.
+ *
+ * Their engine calls this from SetBaseSnapshot in
+ * shell/common/shorebird/shorebird.cc, in that argument order.
+ */
+DART_EXPORT void Shorebird_SetBaseSnapshots(
+    const uint8_t* isolate_snapshot_data,
+    const uint8_t* isolate_snapshot_instructions,
+    const uint8_t* vm_snapshot_data,
+    const uint8_t* vm_snapshot_instructions);
+
+/**
+ * Shorebird: whether a patch is linked against a base, so that entry points
+ * have to be resolved through the link table rather than taken at face value.
+ *
+ * True only once both halves are present -- a link header has been read and the
+ * base snapshots have been set.
+ */
+DART_EXPORT bool Shorebird_UsingLinking(void);
+
+/**
+ * Shorebird: read a `.vmcode` file's link header and install it.
+ *
+ * A `.vmcode` is a Shorebird link header followed by an ordinary ELF. Returns
+ * the offset the ELF begins at, which is what the caller passes to
+ * Dart_LoadELF; zero when the buffer carries no usable header, which loads the
+ * file as a plain ELF.
+ *
+ * Their engine calls this from PatchCacheEntry::Create in
+ * runtime/shorebird/patch_cache.cc and uses the result exactly that way.
+ */
+DART_EXPORT int Shorebird_ReadLinkHeader(const uint8_t* buffer, size_t size);
+
 
 #endif /* INCLUDE_DART_API_H_ */ /* NOLINT */
