@@ -332,4 +332,40 @@ VM_UNIT_TEST_CASE(Shorebird_LoadVmcodeEmptyTableLoadsButHasNoPatch) {
 }
 
 
+// The base instruction range. Thread::base_instructions_entry_point_ and
+// _end_ have had accessors and an offset getter since they were ported and
+// nothing ever wrote to them; SetupDartMutatorStateDependingOnSnapshot does
+// now, from these.
+//
+// Zero when no base is set is the case that matters: every unpatched app takes
+// it, and a non-zero range there would tell generated code that arbitrary pcs
+// belong to a base that is not there.
+VM_UNIT_TEST_CASE(Shorebird_BaseInstructionRangeIsZeroWithoutABase) {
+  Shorebird_SetBaseSnapshots(nullptr, nullptr, nullptr, nullptr);
+  EXPECT_EQ(static_cast<uword>(0), BaseSnapshotInstructions());
+  EXPECT_EQ(static_cast<uword>(0), BaseSnapshotInstructionsEnd());
+}
+
+// With a base set, the start is the image itself and the end is past it. The
+// image here is the running process's own isolate instructions, which is a
+// real Image the reader can measure rather than a fabricated buffer.
+VM_UNIT_TEST_CASE(Shorebird_BaseInstructionRangeSpansTheImage) {
+  const uint8_t* const instructions =
+      dart::bin::vm_snapshot_instructions;
+  // Asserted rather than skipped: an early return here would pass without
+  // measuring anything, which is the same as not having the test.
+  EXPECT(instructions != nullptr);
+  if (instructions == nullptr) return;
+  Shorebird_SetBaseSnapshots(instructions, instructions, instructions,
+                             instructions);
+
+  const uword start = BaseSnapshotInstructions();
+  const uword end = BaseSnapshotInstructionsEnd();
+  EXPECT_EQ(reinterpret_cast<uword>(instructions), start);
+  EXPECT(end > start);
+
+  Shorebird_SetBaseSnapshots(nullptr, nullptr, nullptr, nullptr);
+}
+
+
 }  // namespace dart

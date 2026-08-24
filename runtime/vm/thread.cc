@@ -6,6 +6,8 @@
 
 #include "vm/thread.h"
 
+#include "vm/shorebird/shorebird.h"
+
 #include "vm/cpu.h"
 #include "vm/dart_api_state.h"
 #include "vm/deopt_instructions.h"
@@ -1694,6 +1696,14 @@ void Thread::SetupDartMutatorStateDependingOnSnapshot(IsolateGroup* group) {
     // their emitted sequence indexes it as table[dd_slot] with the slot folded
     // straight into the load's immediate, so element 0 is the origin.
     indirect_static_call_table_ = group->indirect_static_call_table();
+
+    // The base snapshot's instruction range, so generated code can ask whether
+    // a pc belongs to the base without a call. Both fields already existed with
+    // accessors and an offset getter and were never written by anything; this
+    // is the writer. Zero when no base has been set, which is every case that
+    // is not a patched app.
+    base_instructions_entry_point_ = BaseSnapshotInstructions();
+    base_instructions_end_ = BaseSnapshotInstructionsEnd();
 #define INIT_ENTRY_POINT(name)                                                 \
   if (object_store->name() != Object::null()) {                                \
     name##_entry_point_ = Function::EntryPointOf(object_store->name());        \
