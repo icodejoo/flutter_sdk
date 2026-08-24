@@ -8,6 +8,8 @@
 
 #include "vm/shorebird/shorebird.h"
 
+#include "include/dart_api.h"
+
 #include <cstring>
 #include <utility>
 
@@ -133,4 +135,55 @@ void LinkOracle::Install(std::unique_ptr<LinkOracle> oracle) {
   *shared_oracle() = std::move(oracle);
 }
 
+// The base snapshot the running patch was linked against. Four file-scope
+// pointers, matching the four theirs carries in this file -- their DWARF names
+// them base_app_snapshot_data, base_app_snapshot_instructions,
+// base_vm_snapshot_data and base_vm_snapshot_instructions.
+//
+// Pointers, not copies: the embedder maps these out of the app binary and keeps
+// them alive for the life of the process.
+static const uint8_t* base_app_snapshot_data = nullptr;
+static const uint8_t* base_app_snapshot_instructions = nullptr;
+static const uint8_t* base_vm_snapshot_data = nullptr;
+static const uint8_t* base_vm_snapshot_instructions = nullptr;
+
+static bool BaseSnapshotsAreSet() {
+  return base_app_snapshot_data != nullptr &&
+         base_app_snapshot_instructions != nullptr &&
+         base_vm_snapshot_data != nullptr &&
+         base_vm_snapshot_instructions != nullptr;
+}
+
 }  // namespace dart
+
+DART_EXPORT void Shorebird_SetBaseSnapshots(
+    const uint8_t* isolate_snapshot_data,
+    const uint8_t* isolate_snapshot_instructions,
+    const uint8_t* vm_snapshot_data,
+    const uint8_t* vm_snapshot_instructions) {
+  dart::base_app_snapshot_data = isolate_snapshot_data;
+  dart::base_app_snapshot_instructions = isolate_snapshot_instructions;
+  dart::base_vm_snapshot_data = vm_snapshot_data;
+  dart::base_vm_snapshot_instructions = vm_snapshot_instructions;
+}
+
+// Theirs ands three things (0x7ba16c): the oracle, and two of the base-snapshot
+// globals. Which two is not recoverable -- they are file-scope statics with no
+// symbols -- but SetBaseSnapshots writes all four in one call, so "those two
+// are set" and "all four are set" cannot disagree at runtime.
+DART_EXPORT bool Shorebird_UsingLinking(void) {
+  return dart::LinkOracle::shared() != nullptr && dart::BaseSnapshotsAreSet();
+}
+
+DART_EXPORT int Shorebird_ReadLinkHeader(const uint8_t* buffer, size_t size) {
+  std::unique_ptr<dart::LinkOracle> oracle =
+      dart::LinkOracle::fromBuffer(buffer, size);
+  if (oracle == nullptr) {
+    // No usable header. Zero tells the caller to load the file as a plain ELF,
+    // which is what their PatchCacheEntry::Create does with the return value.
+    return 0;
+  }
+  const int elf_offset = static_cast<int>(oracle->header_size());
+  dart::LinkOracle::Install(std::move(oracle));
+  return elf_offset;
+}

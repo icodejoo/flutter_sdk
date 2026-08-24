@@ -8,6 +8,7 @@
 #include <utility>
 #include <vector>
 
+#include "include/dart_api.h"
 #include "vm/unit_test.h"
 
 namespace dart {
@@ -206,5 +207,72 @@ VM_UNIT_TEST_CASE(LinkOracle_SharedIsNullUntilInstalled) {
   LinkOracle::Install(nullptr);
   EXPECT(LinkOracle::shared() == nullptr);
 }
+
+// The three C entry points the embedder actually calls. Their engine reaches
+// the whole patch-loading path through these and nothing else:
+// PatchCacheEntry::Create calls Shorebird_ReadLinkHeader and passes the result
+// straight to Dart_LoadELF, and SetBaseSnapshot calls
+// Shorebird_SetBaseSnapshots. Both call sites are open source, which is how the
+// argument order and the use of the return value are known rather than guessed.
+VM_UNIT_TEST_CASE(Shorebird_ReadLinkHeaderInstallsTheOracle) {
+  LinkOracle::Install(nullptr);
+  EXPECT(LinkOracle::shared() == nullptr);
+
+  const std::vector<uint8_t> bytes = MakeHeader({{128, 52016}, {256, 52100}});
+  const int elf_offset =
+      Shorebird_ReadLinkHeader(bytes.data(), bytes.size());
+
+  // The ELF starts where the header ends -- that is the contract with
+  // Dart_LoadELF, whose second argument this becomes.
+  EXPECT_EQ(static_cast<int>(LinkOracle::ReadHeaderSize(bytes.data(),
+                                                        bytes.size())),
+            elf_offset);
+  EXPECT(elf_offset > 0);
+
+  // Installed, and carrying the table that was handed in.
+  EXPECT(LinkOracle::shared() != nullptr);
+  EXPECT(LinkOracle::shared()->HasPatch());
+  EXPECT_EQ(static_cast<intptr_t>(2), LinkOracle::shared()->entry_count());
+
+  LinkOracle::Install(nullptr);
+}
+
+// A buffer with no usable header has to come back as zero rather than as a
+// failure: their caller feeds the result to Dart_LoadELF, and zero is what
+// loads the file as a plain ELF.
+VM_UNIT_TEST_CASE(Shorebird_ReadLinkHeaderRejectsGarbage) {
+  LinkOracle::Install(nullptr);
+
+  const uint8_t truncated[3] = {0xff, 0xff, 0xff};
+  EXPECT_EQ(0, Shorebird_ReadLinkHeader(truncated, sizeof(truncated)));
+  EXPECT(LinkOracle::shared() == nullptr);
+}
+
+// UsingLinking needs both halves. Theirs ands the oracle with two of the
+// base-snapshot globals, so neither one alone is enough.
+VM_UNIT_TEST_CASE(Shorebird_UsingLinkingNeedsBothHalves) {
+  LinkOracle::Install(nullptr);
+  Shorebird_SetBaseSnapshots(nullptr, nullptr, nullptr, nullptr);
+  EXPECT(!Shorebird_UsingLinking());
+
+  // Base snapshots alone.
+  const uint8_t a = 0, b = 0, c = 0, d = 0;
+  Shorebird_SetBaseSnapshots(&a, &b, &c, &d);
+  EXPECT(!Shorebird_UsingLinking());
+
+  // Oracle alone.
+  Shorebird_SetBaseSnapshots(nullptr, nullptr, nullptr, nullptr);
+  const std::vector<uint8_t> bytes = MakeHeader({{128, 52016}});
+  EXPECT(Shorebird_ReadLinkHeader(bytes.data(), bytes.size()) > 0);
+  EXPECT(!Shorebird_UsingLinking());
+
+  // Both.
+  Shorebird_SetBaseSnapshots(&a, &b, &c, &d);
+  EXPECT(Shorebird_UsingLinking());
+
+  LinkOracle::Install(nullptr);
+  Shorebird_SetBaseSnapshots(nullptr, nullptr, nullptr, nullptr);
+}
+
 
 }  // namespace dart
