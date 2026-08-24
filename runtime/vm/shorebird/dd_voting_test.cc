@@ -790,6 +790,34 @@ VM_UNIT_TEST_CASE(DDSlotMapping_RejectsImplausibleRowCount) {
   EXPECT_EQ(static_cast<size_t>(0), mapping.map_a().size());
 }
 
+// SlotForKernelOffset is the traced meaning of map_b_: kernel_offset -> dd_slot.
+// The -1 for an absent key is not a convenience — it is what VisitCode itself
+// does, returning early when the looked-up value has its sign bit set. A test
+// that only checked present keys would pass on a version that returned 0, which
+// is a legal slot (DDSlotResolution_MaxSlot_ZeroIsALegalSlot pins that), so the
+// absent case is the one that carries weight here.
+VM_UNIT_TEST_CASE(DDSlotMapping_SlotForKernelOffset) {
+  MallocWriteStream ws(256);
+  ws.WriteUnsigned<intptr_t>(2);
+  ws.WriteUnsigned<intptr_t>(10); ws.WriteUnsigned<intptr_t>(100);
+  ws.WriteUnsigned<intptr_t>(55);
+  ws.WriteUnsigned<intptr_t>(20); ws.WriteUnsigned<intptr_t>(0);
+  ws.WriteUnsigned<intptr_t>(77);  // slot 0 — legal, and must not read as absent
+
+  ReadStream rs(ws.buffer(), ws.bytes_written());
+  DDSlotMapping mapping;
+  EXPECT(mapping.ReadFromStream(&rs));
+
+  EXPECT_EQ(100L, mapping.SlotForKernelOffset(55));
+  // Slot 0 is a real slot. Returning -1 here would mean the accessor confused
+  // "maps to zero" with "not present".
+  EXPECT_EQ(0L, mapping.SlotForKernelOffset(77));
+  // Absent.
+  EXPECT_EQ(-1L, mapping.SlotForKernelOffset(999));
+  // Keyed by c, not by a: 10 and 20 are column-a keys and must not resolve.
+  EXPECT_EQ(-1L, mapping.SlotForKernelOffset(10));
+}
+
 // A count that passes the plausibility bound but runs off the end mid-way. This
 // is the case the count check alone cannot catch, so the per-row guard has to.
 VM_UNIT_TEST_CASE(DDSlotMapping_RejectsTruncatedRow) {

@@ -191,12 +191,32 @@ class DDSlotVoters {
 // keys addressing one value. Whatever a and c are, they are alternative
 // identities for the same b.
 //
-// What a, b and c MEAN is deliberately not asserted here. The nearby evidence
-// (DDTableBuilder::VisitCode looks up a Function's kernel_offset_ in a
-// long→long map and treats the result as a table index) suggests one of these
-// maps is kernel_offset → slot, but VisitCode reaches its map through a pointer
-// this code has not yet traced to a DDSlotMapping, so naming the columns would
-// be a guess. Shape is established; semantics are not.
+// Column semantics, traced 2026-08-24. The chain, each link measured:
+//
+//   1. DDTableBuilder (local to Precompiler::FinalizeIndirectStaticCallTable,
+//      which is inlined into DoCompileAll) is built at 0x10021b420 with its
+//      +0x10 member set from `ldr x19, [x26, #0x40]`, and skips the entire
+//      table build when that pointer is null.
+//   2. x26 comes from `ldr x26, [x23, #0x4b0]` at 0x10021b2a4, with x23 set by
+//      `adrp x23, 0x100521000` at 0x10021b1a4 — i.e. it loads 0x1005214b0.
+//   3. ShorebirdLinker::shared() loads its singleton from that exact address,
+//      same page and same offset. So x26 IS the ShorebirdLinker.
+//   4. ShorebirdLinker+0x40 is dd_slot_mapping_, established independently in
+//      LINKER_RECON §3 from InitializeWithDDSlotMapping's own null check.
+//   5. Therefore DDTableBuilder's +0x10 is a DDSlotMapping*, and the map it
+//      reads at pointee+0x28 is map_b_ (map_a_ occupies 0x00..0x28).
+//   6. VisitCode keys that map by the owning Function's kernel_offset_ and uses
+//      the result as an index into the table it is building, tracking the
+//      maximum to size it.
+//
+// So: b is the dd_slot (the name their own IL printer gives the field this
+// indexes, via " %s<%ld> [dd_slot=%ld]"), and c is a Function's kernel_offset_.
+//
+// STILL NOT ESTABLISHED: what column a keys on. It maps to the same b, so it is
+// a second identity for the same slot. In a base↔patch linker the obvious guess
+// is "the other build's kernel_offset", and that is exactly why it is not
+// written down as fact here — nothing measured so far distinguishes it from any
+// other per-function identity.
 class DDSlotMapping {
  public:
   // Reads a DDSlotMapping from *stream. Returns true on success.
@@ -209,11 +229,25 @@ class DDSlotMapping {
   const std::unordered_map<long, long>& map_a() const { return map_a_; }
   const std::unordered_map<long, long>& map_b() const { return map_b_; }
 
+  // Named for what step 6 above established. The underlying map is map_b_; this
+  // spelling exists so call sites read as what they mean rather than as "b".
+  // Returns -1 when the function has no slot, matching VisitCode's own
+  // treatment of a negative value as "skip this Code".
+  long SlotForKernelOffset(long kernel_offset) const {
+    auto it = map_b_.find(kernel_offset);
+    return it == map_b_.end() ? -1 : it->second;
+  }
+
  private:
-  // Keyed by wire column a; value is column b. Every row contributes.
+  // Keyed by wire column a; value is column b, the dd_slot. Every row
+  // contributes. What a keys on is not established — see above.
   std::unordered_map<long, long> map_a_;
-  // Keyed by wire column c; value is the same column b. Rows with c == 0 are
-  // skipped, so this map is a subset of map_a_'s rows under a different key.
+  // Keyed by wire column c, a Function's kernel_offset_; value is the same
+  // column b. Rows with c == 0 are skipped, so this is a subset of map_a_'s
+  // rows under a different key. This is the map DDTableBuilder::VisitCode
+  // consults. Kept named map_b_ rather than renamed to its meaning: their field
+  // names are not recoverable, and inventing one would read as reproduced when
+  // it is ours.
   std::unordered_map<long, long> map_b_;
 };
 
