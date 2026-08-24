@@ -1086,6 +1086,33 @@ void StubCodeCompiler::GenerateCallSimulatorFromFfiTrampolineStub() {
   __ ret();
 }
 
+// The tail every Shorebird simulator-call stub shares: come back from the
+// hypercall onto the Dart stack, clear the exit-frame bookkeeping, and reload
+// the Dart global registers the C side is allowed to clobber. Byte-identical
+// across all four stubs that use it, which is why it is factored here rather
+// than repeated.
+static void GenerateSimulatorReturnToDart(Assembler* assembler) {
+  __ ldr(HEAP_BITS, Address(THR, target::Thread::write_barrier_mask_offset()),
+         kEightBytes);
+  __ LslImmediate(HEAP_BITS, HEAP_BITS, 32);
+  __ ldr(NULL_REG, Address(THR, target::Thread::object_null_offset()),
+         kEightBytes);
+  __ LoadImmediate(R2, VMTag::kDartTagId);
+  __ str(R2, Address(THR, target::Thread::vm_tag_offset()), kEightBytes);
+  __ str(ZR, Address(THR, target::Thread::exit_through_ffi_offset()),
+         kEightBytes);
+  __ str(ZR, Address(THR, target::Thread::top_exit_frame_info_offset()),
+         kEightBytes);
+  __ ldr(PP, Address(THR, target::Thread::global_object_pool_offset()),
+         kEightBytes);
+  __ sub(PP, PP, Operand(kHeapObjectTag));
+  __ ldr(DISPATCH_TABLE_REG,
+         Address(THR, target::Thread::dispatch_table_array_offset()),
+         kEightBytes);
+  __ mov(SPREG, FP);
+  __ ldp(FP, R30, Address::Pair(SPREG, 16, Address::PairPostIndex));
+}
+
 // Shorebird. The three SimulatorCall*Native stubs are the same 34 instructions
 // with a different hypercall immediate, so they share a generator. Transcribed
 // from their emitted stubs (136 bytes each); every Thread displacement in them
@@ -1127,26 +1154,7 @@ static void GenerateSimulatorCallNativeStub(Assembler* assembler,
   __ mov(SPREG, CSP);
   __ mov(CSP, R25);
 
-  __ ldr(HEAP_BITS, Address(THR, target::Thread::write_barrier_mask_offset()),
-         kEightBytes);
-  __ LslImmediate(HEAP_BITS, HEAP_BITS, 32);
-  __ ldr(NULL_REG, Address(THR, target::Thread::object_null_offset()),
-         kEightBytes);
-  __ LoadImmediate(R2, VMTag::kDartTagId);
-  __ str(R2, Address(THR, target::Thread::vm_tag_offset()), kEightBytes);
-  __ str(ZR, Address(THR, target::Thread::exit_through_ffi_offset()),
-         kEightBytes);
-  __ str(ZR, Address(THR, target::Thread::top_exit_frame_info_offset()),
-         kEightBytes);
-  __ ldr(PP, Address(THR, target::Thread::global_object_pool_offset()),
-         kEightBytes);
-  __ sub(PP, PP, Operand(kHeapObjectTag));
-  __ ldr(DISPATCH_TABLE_REG,
-         Address(THR, target::Thread::dispatch_table_array_offset()),
-         kEightBytes);
-
-  __ mov(SPREG, FP);
-  __ ldp(FP, R30, Address::Pair(SPREG, 16, Address::PairPostIndex));
+  GenerateSimulatorReturnToDart(assembler);
   __ ret();
 }
 
@@ -1160,6 +1168,50 @@ void StubCodeCompiler::GenerateSimulatorCallAutoScopeNativeStub() {
 
 void StubCodeCompiler::GenerateSimulatorCallNoScopeNativeStub() {
   GenerateSimulatorCallNativeStub(assembler, Instr::kCallNoScopeNativeOnCPUCode);
+}
+
+// Shorebird. The simulator's route into a runtime entry: same exit-frame shape
+// as the SimulatorCall*Native stubs, but the argument block is computed from
+// the argument count in R4 rather than passed in, and it returns 0.
+//
+// 39 instructions, transcribed from their emitted stub (156 bytes). The leading
+// load of call_to_runtime_stub_ into CODE_REG is theirs; the value is not used
+// by anything below, but a stub that omitted it would be 152 bytes.
+void StubCodeCompiler::GenerateSimulatorCallToRuntimeStub() {
+  __ ldr(CODE_REG, Address(THR, target::Thread::call_to_runtime_stub_offset()),
+         kEightBytes);
+  __ stp(FP, R30, Address::Pair(SPREG, -16, Address::PairPreIndex));
+  __ mov(FP, SPREG);
+  __ str(FP, Address(THR, target::Thread::top_exit_frame_info_offset()),
+         kEightBytes);
+  __ LoadImmediate(R8, target::Thread::exit_through_runtime_call());
+  __ str(R8, Address(THR, target::Thread::exit_through_ffi_offset()),
+         kEightBytes);
+  __ str(R5, Address(THR, target::Thread::vm_tag_offset()), kEightBytes);
+
+  __ sub(SPREG, SPREG, Operand(0x20));
+  __ andi(SPREG, SPREG, Immediate(~static_cast<int64_t>(15)));
+  __ mov(R0, THR);
+  __ mov(R1, R4);
+  // argv = FP + 8 + argc * 8, and retval = argv + 8.
+  __ add(R2, ZR, Operand(R4, LSL, 3));
+  __ add(R2, FP, Operand(R2));
+  __ AddImmediate(R2, 8);
+  __ AddImmediate(R3, R2, 8);
+  __ str(R0, Address(SPREG, 0), kEightBytes);
+  __ str(R1, Address(SPREG, 8), kEightBytes);
+  __ str(R2, Address(SPREG, 16), kEightBytes);
+  __ str(R3, Address(SPREG, 24), kEightBytes);
+  __ mov(R0, SPREG);
+  __ mov(R25, CSP);
+  __ mov(CSP, SPREG);
+  __ brk(Instr::kCallRuntimeOnCPUCode);
+  __ mov(SPREG, CSP);
+  __ mov(CSP, R25);
+
+  GenerateSimulatorReturnToDart(assembler);
+  __ LoadImmediate(R0, 0);
+  __ ret();
 }
 
 void StubCodeCompiler::GenerateDispatchTableNullErrorStub() {

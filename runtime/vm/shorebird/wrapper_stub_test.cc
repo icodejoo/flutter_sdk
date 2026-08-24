@@ -400,6 +400,79 @@ ISOLATE_UNIT_TEST_CASE(StubCode_ShorebirdSimulatorCallNativeStubsMatchTheirBytes
                                Instr::kCallNoScopeNativeOnCPUCode);
 }
 
+// Shorebird SimulatorCallToRuntime, 39 instructions / 156 bytes. Same exit-frame
+// shape as the three Native stubs, but the argument block is computed from the
+// argument count in R4 and it returns 0. Eight words encode a Thread offset and
+// are re-derived; the rest are pinned.
+ISOLATE_UNIT_TEST_CASE(StubCode_ShorebirdSimulatorCallToRuntimeMatchesTheirBytes) {
+  const Code& stub = StubCode::SimulatorCallToRuntime();
+  EXPECT_EQ(static_cast<intptr_t>(156), static_cast<intptr_t>(stub.Size()));
+  const uint32_t* w = reinterpret_cast<const uint32_t*>(stub.EntryPoint());
+
+  static const uint32_t kExpected[39] = {
+      0u,  // [0]  derived
+      0xa9bf79fdu,  // [1]
+      0xaa0f03fdu,  // [2]
+      0u,  // [3]  derived
+      0xd2800048u,  // [4]
+      0u,  // [5]  derived
+      0u,  // [6]  derived
+      0xd10081efu,  // [7]
+      0x927cedefu,  // [8]
+      0xaa1a03e0u,  // [9]
+      0xaa0403e1u,  // [10]
+      0x8b040fe2u,  // [11]
+      0x8b0203a2u,  // [12]
+      0x91002042u,  // [13]
+      0x91002043u,  // [14]
+      0xf90001e0u,  // [15]
+      0xf90005e1u,  // [16]
+      0xf90009e2u,  // [17]
+      0xf9000de3u,  // [18]
+      0xaa0f03e0u,  // [19]
+      0x910003f9u,  // [20]
+      0x910001ffu,  // [21]
+      0xd43625c0u,  // [22]
+      0x910003efu,  // [23]
+      0x9100033fu,  // [24]
+      0xf9402b5cu,  // [25]
+      0xd3607f9cu,  // [26]
+      0xf9404356u,  // [27]
+      0xd2800102u,  // [28]
+      0u,  // [29]  derived
+      0u,  // [30]  derived
+      0u,  // [31]  derived
+      0u,  // [32]  derived
+      0xd100077bu,  // [33]
+      0xf9403755u,  // [34]
+      0xaa1d03efu,  // [35]
+      0xa8c179fdu,  // [36]
+      0xd2800000u,  // [37]
+      0xd65f03c0u,  // [38]
+  };
+
+  auto st_thr = [](uint32_t base, intptr_t off, uint32_t rt) {
+    return base | (static_cast<uint32_t>(off / 8) << 10) |
+           (static_cast<uint32_t>(THR) << 5) | rt;
+  };
+  constexpr uint32_t kLdr = 0xf9400000u;
+  constexpr uint32_t kStr = 0xf9000000u;
+  using T = compiler::target::Thread;
+  EXPECT_EQ(st_thr(kLdr, T::call_to_runtime_stub_offset(), 24), w[0]);
+  EXPECT_EQ(st_thr(kStr, T::top_exit_frame_info_offset(), 29), w[3]);
+  EXPECT_EQ(st_thr(kStr, T::exit_through_ffi_offset(), 8), w[5]);
+  EXPECT_EQ(st_thr(kStr, T::vm_tag_offset(), 5), w[6]);
+  EXPECT_EQ(st_thr(kStr, T::vm_tag_offset(), 2), w[29]);
+  EXPECT_EQ(st_thr(kStr, T::exit_through_ffi_offset(), 31), w[30]);
+  EXPECT_EQ(st_thr(kStr, T::top_exit_frame_info_offset(), 31), w[31]);
+  EXPECT_EQ(st_thr(kLdr, T::global_object_pool_offset(), 27), w[32]);
+
+  for (intptr_t i = 0; i < 39; i++) {
+    if (kExpected[i] == 0u) continue;
+    EXPECT_EQ(kExpected[i], w[i]);
+  }
+}
+
 // The Sim->CPU config must report the real stub, not the empty range that stood in while
 // no stub existed. With a real range, EnsureStubPage maps a page and AllocateMetadata can
 // hand out a pad. This is also what puts a live reference from wrapper.cc into StubCode,
