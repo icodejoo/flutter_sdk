@@ -10,6 +10,8 @@
 
 #include "include/dart_api.h"
 #include "vm/image_snapshot.h"
+#include "vm/isolate.h"
+#include "vm/shorebird/wrapper.h"
 
 #include <cstring>
 #include <utility>
@@ -177,6 +179,44 @@ static bool BaseSnapshotsAreSet() {
          base_app_snapshot_instructions != nullptr &&
          base_vm_snapshot_data != nullptr &&
          base_vm_snapshot_instructions != nullptr;
+}
+
+// Range of an instructions image, the same two bounds BaseSnapshotInstructions
+// and BaseSnapshotInstructionsEnd give: the image starts at its own buffer and
+// ends an Image away.
+static bool PcInImage(const uint8_t* image, uword pc) {
+  if (image == nullptr) return false;
+  const uword start = reinterpret_cast<uword>(image);
+  Image parsed(image);
+  const uword end =
+      reinterpret_cast<uword>(parsed.object_start()) + parsed.object_size();
+  return pc >= start && pc < end;
+}
+
+bool InBaseSnapshot(IsolateGroup* group, uword pc) {
+  return PcInImage(base_app_snapshot_instructions, pc);
+}
+
+bool InPatchSnapshot(IsolateGroup* group, uword pc) {
+  if (group == nullptr || group->source() == nullptr) return false;
+  return PcInImage(group->source()->snapshot_instructions, pc);
+}
+
+// Whether an address is one of the wrappers handed out for this group, and if
+// so what it stands for. Both directions, because a pc can be either.
+//
+// The non-creating accessors on purpose: this runs on addresses that mostly
+// are not wrappers, and building an allocator to answer "no" would map pages
+// for every miss.
+bool UnwrapEntryPoint(IsolateGroup* group, uword entry_point, uword& target) {
+  if (group == nullptr) return false;
+  if (auto* const cpu_to_sim = group->shorebird_cpu_to_sim_wrappers_if_created()) {
+    if (cpu_to_sim->ContainsEntryPoint(entry_point, &target)) return true;
+  }
+  if (auto* const sim_to_cpu = group->shorebird_sim_to_cpu_wrappers_if_created()) {
+    if (sim_to_cpu->ContainsEntryPoint(entry_point, &target)) return true;
+  }
+  return false;
 }
 
 }  // namespace dart
