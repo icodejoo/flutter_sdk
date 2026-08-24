@@ -8,6 +8,7 @@
 #include <mach/mach_vm.h>
 
 #include "platform/utils.h"
+#include "vm/isolate.h"
 #include "vm/unit_test.h"
 #include "vm/virtual_memory.h"
 
@@ -49,6 +50,29 @@ static Layout TestLayout() {
                 C::kSharedBodySize,
                 "test wrappers",
                 TestStubCodeRange};
+}
+
+// A layout whose stub range is empty by construction. The two tests below used
+// CPUToSimConfig for this, back when that config reported an empty range
+// because its 272-byte body had not been transcribed. It has been for a while,
+// and the range is real now -- so what those tests meant has to be said
+// directly rather than borrowed from a production config's unfinished state.
+static void EmptyStubCodeRange(uword& code_start, uword& code_end) {
+  code_start = 0;
+  code_end = 0;
+}
+
+static Layout EmptyStubLayout() {
+  Layout l = TestLayout();
+  return Layout{l.page_size,
+                l.rx_mapping_size,
+                l.rw_mapping_size,
+                l.num_wrappers_per_page,
+                l.metadata_size,
+                l.landing_pad_size,
+                l.shared_body_size,
+                "empty-stub wrappers",
+                EmptyStubCodeRange};
 }
 
 // Offset of the stub within its own OS page. This is what
@@ -139,17 +163,21 @@ VM_UNIT_TEST_CASE(WrapperLayout_MappingSizeAndAlignment) {
 
 VM_UNIT_TEST_CASE(WrapperLayout_CodeSizeComesFromTheCallback) {
   EXPECT_EQ(static_cast<uword>(kTestStubSize), TestLayout().CodeSize());
-  // The production configs report an empty range until the stubs exist.
-  EXPECT_EQ(static_cast<uword>(0),
-            Layout::fromTemplate<WrapperLayout<CPUToSimConfig>>().CodeSize());
+  EXPECT_EQ(static_cast<uword>(0), EmptyStubLayout().CodeSize());
+
+  // Both production configs report a real stub. This used to assert the
+  // opposite for CPU->Sim, which is how a stale GetStubCodeRange survived: the
+  // test agreed with it. Asserting non-zero means the next config to lose its
+  // stub is a failure rather than an expectation.
+  EXPECT(Layout::fromTemplate<WrapperLayout<CPUToSimConfig>>().CodeSize() > 0);
+  EXPECT(Layout::fromTemplate<WrapperLayout<SimToCPUConfig>>().CodeSize() > 0);
 }
 
 // With no stub to duplicate there is nothing to hand out. Failing loudly here
 // rather than returning a pointer into an unmapped page is the whole reason
 // EnsureStubPage tolerates an empty range.
 VM_UNIT_TEST_CASE(WrapperAllocator_RejectsEmptyStubRange) {
-  const Layout l = Layout::fromTemplate<WrapperLayout<CPUToSimConfig>>();
-  WrapperAllocator allocator(l);
+  WrapperAllocator allocator(EmptyStubLayout());
   EXPECT(allocator.AllocateMetadata() == nullptr);
 }
 
@@ -355,6 +383,72 @@ VM_UNIT_TEST_CASE(WrapperAllocator_FreesItsPagesOnDestruction) {
   EXPECT(!RegionStartsAt(page_a));
   EXPECT(!RegionStartsAt(page_b));
 }
+
+// The two allocators IsolateGroup hands out. Theirs are two separate pointers
+// at IsolateGroup+0x8d0 and +0x8d8 (engine dSYM, by name), and
+// Deserializer::WrapperForRunTarget picks between them by run target -- so the
+// thing that can go wrong here is not "does an allocator work", which the tests
+// above cover, but "did each accessor get the config it was supposed to".
+//
+// shared_body_size is the only field the two directions disagree on, which
+// makes it the whole discriminator: 272 for CPU->Sim, 28 for Sim->CPU.
+ISOLATE_UNIT_TEST_CASE(WrapperAllocator_IsolateGroupHandsOutBothDirections) {
+  auto* const group = thread->isolate_group();
+
+  WrapperAllocator* const cpu_to_sim = group->shorebird_cpu_to_sim_wrappers();
+  WrapperAllocator* const sim_to_cpu = group->shorebird_sim_to_cpu_wrappers();
+
+  EXPECT(cpu_to_sim != nullptr);
+  EXPECT(sim_to_cpu != nullptr);
+  EXPECT(cpu_to_sim != sim_to_cpu);
+
+  EXPECT_EQ(static_cast<intptr_t>(272), cpu_to_sim->layout().shared_body_size);
+  EXPECT_EQ(static_cast<intptr_t>(28), sim_to_cpu->layout().shared_body_size);
+
+  // Built once and kept, not rebuilt per call.
+  EXPECT(cpu_to_sim == group->shorebird_cpu_to_sim_wrappers());
+  EXPECT(sim_to_cpu == group->shorebird_sim_to_cpu_wrappers());
+}
+
+// What Deserializer::WrapperForRunTarget's lambdas do, in both directions:
+// allocate a metadata slot, store the target in it, and convert to the wrapper
+// entry point. ContainsEntryPoint is the inverse and is what makes this a
+// round trip rather than an assertion that a pointer is non-null.
+//
+// CPU->Sim is the direction that matters here. Its GetStubCodeRange used to
+// report an empty range -- a comment left over from before the 272-byte body
+// was transcribed -- which meant AllocateMetadata returned nullptr forever and
+// this direction could not hand out a single wrapper.
+ISOLATE_UNIT_TEST_CASE(WrapperAllocator_RoundTripsThroughBothDirections) {
+  auto* const group = thread->isolate_group();
+
+  WrapperAllocator* const allocators[] = {
+      group->shorebird_cpu_to_sim_wrappers(),
+      group->shorebird_sim_to_cpu_wrappers(),
+  };
+
+  for (WrapperAllocator* allocator : allocators) {
+    const uword target = reinterpret_cast<uword>(&testFunction);
+
+    void* const metadata = allocator->AllocateMetadata();
+    EXPECT(metadata != nullptr);
+    if (metadata == nullptr) continue;
+
+    static_cast<Metadata*>(metadata)->target_entry_point = target;
+    const uword wrapper = allocator->WrapperOfMetadata(metadata);
+
+    uword recovered = 0;
+    EXPECT(allocator->ContainsEntryPoint(wrapper, &recovered));
+    EXPECT_EQ(target, recovered);
+
+    // A distinct call gets a distinct pad, so two wrapped targets cannot
+    // collide.
+    void* const second = allocator->AllocateMetadata();
+    EXPECT(second != nullptr);
+    EXPECT(second != metadata);
+  }
+}
+
 
 }  // namespace shorebird
 }  // namespace dart
