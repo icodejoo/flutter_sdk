@@ -238,13 +238,47 @@ bool DDSlotVoters::ReadFromStream(ReadStream* stream) {
 // DDSlotMapping
 // ===========================================================================
 
-bool DDSlotMapping::ReadFromStream(ReadStream* /* stream */) {
-  // TODO(slice-2c): implement once disassembly of 0x100198fb0 is complete.
-  // The wire format follows DDSlotVoters in the same --dd_slot_mapping file.
-  // From Ghidra template params: make_unique<DDSlotMapping>(
-  //     unordered_map<long,long>, unordered_map<long,long>) — two maps.
-  // Direction of each map (base→patch vs patch→base) is not yet established.
-  return false;
+bool DDSlotMapping::ReadFromStream(ReadStream* stream) {
+  // No magic and no version here — unlike DDSlotVoters. The first action of
+  // their reader at 0x100198fb0 is a varint decode, so this continues the
+  // stream DDSlotVoters left off in rather than starting a framed section.
+  if (stream->PendingBytes() <= 0) return false;
+  const intptr_t num_rows = stream->ReadUnsigned<intptr_t>();
+
+  // A row is three varints, so at least three bytes. This is a runtime check
+  // on purpose: ASSERT compiles out in Release, and a truncated file would
+  // otherwise turn a bogus count straight into an enormous allocation.
+  if (num_rows < 0 || num_rows > stream->PendingBytes() / 3) {
+    OS::PrintErr("DDSlotMapping: implausible num_rows %" Pd "\n", num_rows);
+    return false;
+  }
+
+  // Deliberately no reserve() on either map. Their reader does not reserve
+  // either — the only external calls in the whole 664-byte body are two to
+  // __next_prime, i.e. the tables grow through the natural bucket-width
+  // sequence. That sequence is what fixes a libc++ map's iteration order, so
+  // reserving here would reorder any dump derived from these maps even though
+  // the contents would still match. Same trap as print_dd_function_identity_to.
+  for (intptr_t i = 0; i < num_rows; i++) {
+    if (stream->PendingBytes() < 3) {
+      OS::PrintErr("DDSlotMapping: truncated at row %" Pd " of %" Pd "\n", i,
+                   num_rows);
+      return false;
+    }
+    const intptr_t a = stream->ReadUnsigned<intptr_t>();
+    const intptr_t b = stream->ReadUnsigned<intptr_t>();
+    const intptr_t c = stream->ReadUnsigned<intptr_t>();
+
+    map_a_[static_cast<long>(a)] = static_cast<long>(b);
+    // c == 0 means "this row has no second key". Their code tests `c >= 1` on
+    // a signed register; the value arrives from an unsigned varint so the two
+    // spellings coincide, and this one keeps their instruction visible.
+    if (c >= 1) {
+      map_b_[static_cast<long>(c)] = static_cast<long>(b);
+    }
+  }
+
+  return true;
 }
 
 // ===========================================================================
