@@ -440,6 +440,16 @@ class IsolateGroup : public IntrusiveDListEntry<IsolateGroup> {
   shorebird::WrapperAllocator* shorebird_cpu_to_sim_wrappers();
   shorebird::WrapperAllocator* shorebird_sim_to_cpu_wrappers();
 
+  // The same two without the build-on-first-use. A pc query must not map pages
+  // just to answer "no": UnwrapEntryPoint runs on addresses that mostly are not
+  // wrappers, and the creating accessors would allocate for every one of them.
+  shorebird::WrapperAllocator* shorebird_cpu_to_sim_wrappers_if_created() const {
+    return shorebird_cpu_to_sim_wrappers_.get();
+  }
+  shorebird::WrapperAllocator* shorebird_sim_to_cpu_wrappers_if_created() const {
+    return shorebird_sim_to_cpu_wrappers_.get();
+  }
+
   // Shorebird's DD table, live form: entry points indexed by dd_slot, which is
   // what IndirectStaticCallInstr's emitted sequence loads and branches to. Note
   // it is a bare uword[] and not wrapped the way DispatchTable is -- theirs is
@@ -1899,6 +1909,17 @@ class ActiveIsolateScope : public StackResource {
  private:
   Thread* thread_;
 };
+
+// Shorebird. Their three group-level queries (isolate.h:393, :394 and :865 in
+// their tree, by name and signature from the engine dSYM).
+//
+// InBaseSnapshot and InPatchSnapshot answer which image a pc came out of --
+// the base the patch was linked against, or the patch itself. UnwrapEntryPoint
+// answers whether an address is one of the wrappers handed out for this group,
+// and if so what it stands for.
+bool InBaseSnapshot(IsolateGroup* group, uword pc);
+bool InPatchSnapshot(IsolateGroup* group, uword pc);
+bool UnwrapEntryPoint(IsolateGroup* group, uword entry_point, uword& target);
 
 }  // namespace dart
 

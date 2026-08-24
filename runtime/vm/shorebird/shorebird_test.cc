@@ -12,6 +12,7 @@
 
 #include "include/dart_api.h"
 #include "vm/app_snapshot.h"
+#include "vm/shorebird/wrapper.h"
 #include "vm/unit_test.h"
 
 namespace dart {
@@ -421,6 +422,74 @@ ISOLATE_UNIT_TEST_CASE(Shorebird_BaseSnapshotHeaderRejectsGarbage) {
   uint8_t garbage[64];
   memset(garbage, 0xa5, sizeof(garbage));
   EXPECT(!ReadBaseSnapshotHeader(thread, garbage, &snapshot, &len, &offset));
+}
+
+
+// The three group-level queries. InBaseSnapshot and InPatchSnapshot answer
+// which image a pc came from; UnwrapEntryPoint answers whether an address is a
+// wrapper this group handed out.
+ISOLATE_UNIT_TEST_CASE(Shorebird_PcQueriesAnswerForTheRightImage) {
+  auto* const group = thread->isolate_group();
+  const uint8_t* const patch_image = group->source()->snapshot_instructions;
+  const uint8_t* const other_image = dart::bin::vm_snapshot_instructions;
+  EXPECT(patch_image != nullptr);
+  EXPECT(other_image != nullptr);
+  if (patch_image == nullptr || other_image == nullptr) return;
+
+  const uword patch_pc = reinterpret_cast<uword>(patch_image);
+  EXPECT(InPatchSnapshot(group, patch_pc));
+
+  // No base set, so nothing is in the base -- including a pc that really is in
+  // the patch. The two queries are about different images, not about each
+  // other.
+  Shorebird_SetBaseSnapshots(nullptr, nullptr, nullptr, nullptr);
+  EXPECT(!InBaseSnapshot(group, patch_pc));
+
+  // Point the base at a different image and the answers separate.
+  Shorebird_SetBaseSnapshots(other_image, other_image, other_image,
+                             other_image);
+  EXPECT(InBaseSnapshot(group, reinterpret_cast<uword>(other_image)));
+
+  // An address below either image belongs to neither.
+  EXPECT(!InBaseSnapshot(group, 0x1000));
+  EXPECT(!InPatchSnapshot(group, 0x1000));
+
+  Shorebird_SetBaseSnapshots(nullptr, nullptr, nullptr, nullptr);
+}
+
+// A real function address to stand in for a wrapped target.
+static int UnwrapTestTarget(int x) {
+  return x + 1;
+}
+
+// A wrapper handed out by this group is recognised and resolves to what it
+// stands for; anything else is not. The allocators are reached through the
+// creating accessors here on purpose -- the query itself uses the non-creating
+// ones, and this checks it still finds them once they exist.
+ISOLATE_UNIT_TEST_CASE(Shorebird_UnwrapEntryPointFindsBothDirections) {
+  auto* const group = thread->isolate_group();
+
+  uword ignored = 0;
+  // Nothing has wrapped anything in some builds; if an allocator already
+  // exists this still holds, because a plain integer is not one of its pads.
+  EXPECT(!UnwrapEntryPoint(group, 0x1000, ignored));
+
+  shorebird::WrapperAllocator* const allocators[] = {
+      group->shorebird_cpu_to_sim_wrappers(),
+      group->shorebird_sim_to_cpu_wrappers(),
+  };
+  for (shorebird::WrapperAllocator* allocator : allocators) {
+    const uword target = reinterpret_cast<uword>(&UnwrapTestTarget);
+    void* const metadata = allocator->AllocateMetadata();
+    EXPECT(metadata != nullptr);
+    if (metadata == nullptr) continue;
+    static_cast<shorebird::Metadata*>(metadata)->target_entry_point = target;
+    const uword wrapper = allocator->WrapperOfMetadata(metadata);
+
+    uword recovered = 0;
+    EXPECT(UnwrapEntryPoint(group, wrapper, recovered));
+    EXPECT_EQ(target, recovered);
+  }
 }
 
 
