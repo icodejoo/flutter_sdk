@@ -1687,6 +1687,10 @@ void CallSpecializer::ReplaceInstanceCallsWithDispatchTableCalls() {
   // Only implemented for AOT.
 }
 
+void CallSpecializer::ReplaceStaticCallsWithIndirectStaticCalls() {
+  // Only implemented for AOT.
+}
+
 // Test and obtain Smi value.
 static bool IsSmiValue(Value* val, intptr_t* int_val) {
   if (val->BindsToConstant() && val->BoundConstant().IsSmi()) {

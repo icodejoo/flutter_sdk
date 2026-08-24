@@ -55,6 +55,10 @@ class CallSpecializer : public FlowGraphVisitor {
 
   virtual void ReplaceInstanceCallsWithDispatchTableCalls();
 
+  // Shorebird: route static calls to DD-slot targets through the indirect
+  // static call table. AOT only, like the dispatch-table pass above it.
+  virtual void ReplaceStaticCallsWithIndirectStaticCalls();
+
   void InsertBefore(Instruction* next,
                     Instruction* instr,
                     Environment* env,

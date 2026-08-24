@@ -5832,6 +5832,33 @@ class IndirectStaticCallInstr : public TemplateDartCall<0> {
 
   DECLARE_INSTRUCTION(IndirectStaticCall)
 
+  // Builds the replacement for a direct static call whose target owns a DD
+  // slot. Everything except the dispatch is carried across unchanged, which is
+  // what makes the substitution invisible in the emitted code: in their
+  // out_dd/patch_dd.so the rewritten functions differ from the unrewritten
+  // build by exactly the three-instruction call sequence and nothing else.
+  //
+  // entry_kind is deliberately not carried. A table slot holds one entry point,
+  // and their EmitNativeCode records the call site with a hardcoded normal
+  // entry kind, so an unchecked-entry static call becomes a normal-entry
+  // indirect one. That is slower, never wrong.
+  static IndirectStaticCallInstr* FromCall(Zone* zone,
+                                           const StaticCallInstr* call,
+                                           intptr_t dd_slot) {
+    ASSERT(!call->HasMoveArguments());
+    InputsArray args(zone, call->ArgumentCount());
+    for (intptr_t i = 0; i < call->ArgumentCount(); i++) {
+      args.Add(call->ArgumentValueAt(i)->CopyWithType());
+    }
+    IndirectStaticCallInstr* new_call = new (zone) IndirectStaticCallInstr(
+        call->source(), call->function(), dd_slot, call->type_args_len(),
+        call->argument_names(), std::move(args), call->deopt_id());
+    if (call->result_type() != nullptr) {
+      new_call->result_type_ = call->result_type();
+    }
+    return new_call;
+  }
+
   const Function& function() const { return function_; }
 
   // Index into Thread::indirect_static_call_table_. The name is theirs: their
