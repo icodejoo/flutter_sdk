@@ -246,6 +246,82 @@ ISOLATE_UNIT_TEST_CASE(StubCode_ShorebirdCpuToSimBodyMatchesTheirBytes) {
   }
 }
 
+// Shorebird ResumeOnCPU, 4 instructions. Three of the four touch Thread, so only
+// `br x11` can be a literal; the rest are re-derived. The first load is dead in
+// their stub too -- see the generator.
+ISOLATE_UNIT_TEST_CASE(StubCode_ShorebirdResumeOnCPUMatchesTheirBytes) {
+  const Code& stub = StubCode::ResumeOnCPU();
+  EXPECT_EQ(static_cast<intptr_t>(16), static_cast<intptr_t>(stub.Size()));
+  const uint32_t* w = reinterpret_cast<const uint32_t*>(stub.EntryPoint());
+
+  auto ldst_thr = [](uint32_t base, intptr_t off, uint32_t rt) {
+    return base | (static_cast<uint32_t>(off / 8) << 10) |
+           (static_cast<uint32_t>(THR) << 5) | rt;
+  };
+  EXPECT_EQ(ldst_thr(0xf9400000u, Thread::is_simulating_offset(), 17), w[0]);
+  EXPECT_EQ(ldst_thr(0xf9400000u,
+                     Thread::simulator_async_resume_pc_offset(), 11), w[1]);
+  EXPECT_EQ(ldst_thr(0xf9000000u,
+                     Thread::simulator_async_resume_pc_offset(), 31), w[2]);
+  EXPECT_EQ(0xd61f0160u, w[3]);  // br x11
+}
+
+// Shorebird CallSimulatorFromFfiTrampoline, 31 instructions. 29 are position
+// independent; two encode a Thread offset and are re-derived.
+ISOLATE_UNIT_TEST_CASE(StubCode_ShorebirdCallSimFromFfiMatchesTheirBytes) {
+  const Code& stub = StubCode::CallSimulatorFromFfiTrampoline();
+  EXPECT_EQ(static_cast<intptr_t>(124), static_cast<intptr_t>(stub.Size()));
+  const uint32_t* w = reinterpret_cast<const uint32_t*>(stub.EntryPoint());
+
+  static const uint32_t kExpected[31] = {
+      0xa9bf7bfdu,  // [0]
+      0x910003fdu,  // [1]
+      0u,  // [2]  derived
+      0xf940116bu,  // [3]
+      0xa9000560u,  // [4]
+      0xa9010d62u,  // [5]
+      0xa9021564u,  // [6]
+      0xa9031d66u,  // [7]
+      0xa9042568u,  // [8]
+      0xad080560u,  // [9]
+      0xad090d62u,  // [10]
+      0xad0a1564u,  // [11]
+      0xad0b1d66u,  // [12]
+      0xaa0b03e0u,  // [13]
+      0xaa0a03e1u,  // [14]
+      0xaa1d03e2u,  // [15]
+      0xaa1a03e3u,  // [16]
+      0u,  // [17]  derived
+      0xd63f0200u,  // [18]
+      0xaa0003ebu,  // [19]
+      0xa9400560u,  // [20]
+      0xa9410d62u,  // [21]
+      0xa9421564u,  // [22]
+      0xa9431d66u,  // [23]
+      0xad480560u,  // [24]
+      0xad490d62u,  // [25]
+      0xad4a1564u,  // [26]
+      0xad4b1d66u,  // [27]
+      0x910003bfu,  // [28]
+      0xa8c17bfdu,  // [29]
+      0xd65f03c0u,  // [30]
+  };
+
+  auto ldst_thr = [](uint32_t base, intptr_t off, uint32_t rt) {
+    return base | (static_cast<uint32_t>(off / 8) << 10) |
+           (static_cast<uint32_t>(THR) << 5) | rt;
+  };
+  EXPECT_EQ(ldst_thr(0xf9400000u,
+                     compiler::target::Thread::isolate_offset(), 11), w[2]);
+  EXPECT_EQ(ldst_thr(0xf9400000u,
+                     Thread::simulator_call_from_ffi_offset(), 16), w[17]);
+
+  for (intptr_t i = 0; i < 31; i++) {
+    if (kExpected[i] == 0u) continue;  // checked by derivation above
+    EXPECT_EQ(kExpected[i], w[i]);
+  }
+}
+
 // The Sim->CPU config must report the real stub, not the empty range that stood in while
 // no stub existed. With a real range, EnsureStubPage maps a page and AllocateMetadata can
 // hand out a pad. This is also what puts a live reference from wrapper.cc into StubCode,
