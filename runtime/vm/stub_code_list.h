@@ -162,6 +162,9 @@ namespace dart {
   V(TransitionDartToCpuIfNeeded)                                               \
   V(ResumeOnCPU)                                                               \
   V(CallSimulatorFromFfiTrampoline)                                            \
+  V(SimulatorCallBootstrapNative)                                              \
+  V(SimulatorCallAutoScopeNative)                                              \
+  V(SimulatorCallNoScopeNative)                                                \
   V(InitStaticField)                                                           \
   V(InitLateStaticField)                                                       \
   V(InitLateFinalStaticField)                                                  \
