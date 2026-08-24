@@ -58,6 +58,12 @@ DEFINE_FLAG(charp,
             print_dd_function_identity_to,
             nullptr,
             "Print DD function identity table to the given file");
+DEFINE_FLAG(charp,
+            print_dd_resolution_to,
+            nullptr,
+            "Write per-slot DD table resolution outcome (resolved / "
+            "sentinel-filled / null) to the given file as TSV. Diagnostic for "
+            "analyzing which slots got dropped during DD resolution.");
 
 // Declared, never read -- and that is not an omission on our side. Their own
 // arm64 gen_snapshot never reads it either: the flag has zero code references
@@ -457,6 +463,15 @@ void DDFunctionIdentity::WriteToFile(const char* path) const {
 
 bool WantsDDFunctionIdentity() {
   return FLAG_print_dd_function_identity_to != nullptr;
+}
+
+void WriteThroughFileCallbacks(const char* path,
+                               const void* data,
+                               intptr_t length) {
+  CallbackFile file(path);
+  if (file.is_open()) {
+    file.Write(data, length);
+  }
 }
 
 void PrintDDFunctionIdentityIfRequested(Thread* thread,

@@ -14,6 +14,7 @@
 #include "vm/code_patcher.h"
 #include "vm/compiler/aot/aot_call_specializer.h"
 #include "vm/shorebird/link_info.h"
+#include "vm/shorebird/linker.h"
 #include "vm/compiler/aot/precompiler_tracer.h"
 #include "vm/compiler/assembler/assembler.h"
 #include "vm/compiler/assembler/disassembler.h"
@@ -561,6 +562,13 @@ void Precompiler::DoCompileAll() {
       AddTypeArguments(TypeArguments::Handle(
           Z, IG->object_store()->type_argument_string_string()));
 
+      // Shorebird: pass 1 of DD slot resolution. Their report prints twice per
+      // run with key maps of 2878 then 2983; ours reads 2896 then 2983, so the
+      // verify pass lines up exactly and this one sits within 18 functions of
+      // theirs. The exact point they snapshot the key map is not pinned down --
+      // every resolution counter matches, only this diagnostic count differs.
+      ShorebirdLinker::shared()->ResolveDDSlots(T, Z);
+
       // Compile newly found targets and add their callees until we reach a
       // fixed point.
       Iterate();
@@ -600,6 +608,13 @@ void Precompiler::DoCompileAll() {
       // flutter_hot_patcher: capture the field link info while every Field is
       // still reachable -- DropFields() below removes most of them.
       PrintFieldTableLinkInfoIfRequested(T);
+
+      // Shorebird: resolve DD slots here for the same reason -- the key map is
+      // built by walking libraries -> classes -> functions, and DropFunctions()
+      // /DropClasses() below empty those dictionaries. Runs once per
+      // DoCompileAll, i.e. twice per gen_snapshot invocation; the second call
+      // is verify-only and preserves the first call's decisions.
+      ShorebirdLinker::shared()->ResolveDDSlots(T, Z);
 
       {
         PRECOMPILER_TIMER_SCOPE(this, Drop);
