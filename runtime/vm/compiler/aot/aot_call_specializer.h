@@ -84,6 +84,8 @@ class AotCallSpecializer : public CallSpecializer {
 
   virtual void ReplaceInstanceCallsWithDispatchTableCalls();
 
+  virtual void ReplaceStaticCallsWithIndirectStaticCalls();
+
   Precompiler* precompiler_;
 
   bool has_unique_no_such_method_;

@@ -342,6 +342,7 @@ FlowGraph* CompilerPass::RunPipeline(PipelineMode mode,
   INVOKE_PASS(TypePropagation);
   INVOKE_PASS(SelectRepresentations_Final);
   INVOKE_PASS(UseTableDispatch);
+  INVOKE_PASS(UseIndirectStaticCalls);
   INVOKE_PASS(EliminateStackOverflowChecks);
   INVOKE_PASS(Canonicalize);
   INVOKE_PASS(AllocationSinking_DetachMaterializations);
@@ -433,6 +434,13 @@ COMPILER_PASS(SelectRepresentations_Final, {
 
 COMPILER_PASS(UseTableDispatch, {
   state->call_specializer->ReplaceInstanceCallsWithDispatchTableCalls();
+});
+
+// Shorebird. Sited immediately after UseTableDispatch because the two do the
+// same kind of thing -- turn a resolved call into a table dispatch -- at the
+// point where every optimisation that reads the call has already run.
+COMPILER_PASS(UseIndirectStaticCalls, {
+  state->call_specializer->ReplaceStaticCallsWithIndirectStaticCalls();
 });
 
 COMPILER_PASS_REPEAT(CSE, { return DominatorBasedCSE::Optimize(flow_graph); });
