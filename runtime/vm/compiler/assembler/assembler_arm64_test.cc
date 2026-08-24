@@ -26,6 +26,40 @@ namespace compiler {
   EXPECT_STREQ(expected, test->RelativeDisassembly())
 #endif
 
+// Shorebird's ObjectPoolEditor asks how many instructions a load from a given
+// offset costs, so it can tell whether moving a pool entry changes code size.
+// The answer has to match what the assembler really emits, so this checks it
+// against the emission rather than against a table of expected numbers -- a
+// table would be a third copy of the same rules.
+//
+// The offsets are chosen to land on each branch PrepareLargeOffset has: inside
+// the 12-bit scaled range, past it but with a representable upper half, and
+// past that.
+// ISOLATE_UNIT_TEST_CASE, not VM_UNIT_TEST_CASE: an Assembler is a
+// StackResource and needs a current thread. Getting that wrong is a segfault
+// at construction, not a compile error.
+ISOLATE_UNIT_TEST_CASE(Arm64InstructionCountForLoadStoreFromOffset) {
+  const int32_t kOffsets[] = {
+      0,      8,      0x1000, 0x7ff8,  // bare offset
+      0x8000, 0x9000, 0x10000,         // add + 12-bit offset
+      0x12345, 0x7ffffff8,             // LoadImmediate + register offset
+  };
+
+  for (int32_t offset : kOffsets) {
+    compiler::ObjectPoolBuilder pool_builder;
+    compiler::Assembler assembler(&pool_builder);
+    const intptr_t before = assembler.CodeSize();
+    assembler.LoadFromOffset(R0, PP, offset, compiler::kEightBytes);
+    const intptr_t emitted =
+        (assembler.CodeSize() - before) / Instr::kInstrSize;
+
+    const intptr_t counted =
+        compiler::Assembler::InstructionCountForLoadStoreFromOffset(
+            offset, compiler::kEightBytes);
+    EXPECT_EQ(emitted, counted);
+  }
+}
+
 ASSEMBLER_TEST_GENERATE(Simple, assembler) {
   __ add(R0, ZR, Operand(ZR));
   __ add(R0, R0, Operand(42));
