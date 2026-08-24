@@ -52,6 +52,10 @@ DEFINE_FLAG(bool,
             "Print information about clusters written to snapshot");
 #endif
 
+// Shorebird, defined in shorebird/link_info.cc alongside the other private
+// flags. Gates PrintShorebirdStats below, the same way it gates their engine's.
+DECLARE_FLAG(bool, print_shorebird_info);
+
 #if defined(DART_PRECOMPILER)
 DEFINE_FLAG(charp,
             write_v8_snapshot_profile_to,
@@ -771,6 +775,33 @@ class Deserializer : public ThreadStackResource {
     const uint32_t unchecked_offset_;
   };
 
+  // Shorebird. What the deserializer saw, split by run target. Theirs sits at
+  // Deserializer+0xd8 with these four fields in this order (engine dSYM), and
+  // Record is inlined right after each wrapper site.
+  struct Stats {
+    void Record(LinkOracle::RunTarget target, intptr_t instructions_length) {
+      switch (target) {
+        case LinkOracle::RunTarget::cpu:
+          cpu_instructions_length_ += instructions_length;
+          cpu_entry_point_count_++;
+          break;
+        case LinkOracle::RunTarget::sim:
+          sim_instructions_length_ += instructions_length;
+          sim_entry_point_count_++;
+          break;
+      }
+    }
+
+    intptr_t cpu_instructions_length_ = 0;
+    intptr_t sim_instructions_length_ = 0;
+    intptr_t cpu_entry_point_count_ = 0;
+    intptr_t sim_entry_point_count_ = 0;
+  };
+
+  // Gated on --print_shorebird_info, as theirs is. Format transcribed from the
+  // seven strings their inlined copy prints.
+  void PrintShorebirdStats();
+
   // The function EntryPoints applies. Identity for code that runs on the CPU,
   // which is every case this build reaches today: routing a simulated target
   // through a CPU->Sim wrapper needs WrapperAllocator wired to the loader, and
@@ -978,8 +1009,9 @@ class Deserializer : public ThreadStackResource {
   DeserializationCluster** clusters_;
   const bool is_non_root_unit_;
   InstructionsTable& instructions_table_;
-  // Shorebird, theirs at Deserializer+0xc0 by name.
+  // Shorebird, theirs at Deserializer+0xc0 and +0xd8 by name.
   const InstructionsType instructions_type_;
+  Stats stats_;
 };
 
 DART_FORCE_INLINE
@@ -9569,6 +9601,30 @@ DeserializationCluster* Deserializer::ReadCluster() {
 // Note that the cpu arm wraps too, rather than returning the address unchanged.
 // It has to: the wrapper is what lets simulated code reach a native target, and
 // a target being native says nothing about who calls it.
+// Shorebird. The seven lines their inlined copy prints, in order, with their
+// wording and their column padding -- the two count lines really do carry three
+// trailing spaces after the colon so the numbers line up under the lengths.
+//
+// The base-instructions line always reports "no" here: that table belongs to
+// the patch-loading path, which is not built yet. Printing the line anyway is
+// deliberate -- it is the one place the absence is visible.
+void Deserializer::PrintShorebirdStats() {
+  if (!FLAG_print_shorebird_info) return;
+
+  OS::PrintErr("Shorebird stats:\n");
+  OS::PrintErr("  Has shorebird base instructions table: %s\n", "no");
+  OS::PrintErr("  Has LinkOracle: %s\n",
+               LinkOracle::shared() != nullptr ? "yes" : "no");
+  OS::PrintErr("  CPU instructions length: %zu\n",
+               static_cast<size_t>(stats_.cpu_instructions_length_));
+  OS::PrintErr("  Sim instructions length: %zu\n",
+               static_cast<size_t>(stats_.sim_instructions_length_));
+  OS::PrintErr("  CPU entry point count:   %zu\n",
+               static_cast<size_t>(stats_.cpu_entry_point_count_));
+  OS::PrintErr("  Sim entry point count:   %zu\n",
+               static_cast<size_t>(stats_.sim_entry_point_count_));
+}
+
 std::function<uword(uword)> Deserializer::WrapperForRunTarget(
     LinkOracle::RunTarget target) const {
   auto* const group = thread()->isolate_group();
@@ -9890,6 +9946,25 @@ void Deserializer::ReadInstructions(CodePtr code, bool deferred) {
   // There are no serialized RawInstructions objects in this mode.
   code->untag()->instructions_ = Instructions::null();
   entry_points.StoreInto(code);
+
+  // Theirs records right after wrapping, once per entry point, with the run
+  // target it just used. Everything reaching here is cpu until the sim side of
+  // WrapCode exists.
+  //
+  // ⚠️ The length is an upper bound, not their number. Theirs computes it as
+  // `end - start` after walking backwards over trailing padding instructions
+  // (0x73aab4..0x73aad4); reproducing that needs the padding word, which has
+  // not been established. This is the raw distance to the next entry, so it
+  // over-counts by the padding each entry carries. The counts are exact.
+  const auto* const rodata = instructions_table_.rodata();
+  const intptr_t entry = instructions_table_.rodata()->first_entry_with_code +
+                         instructions_index_ - 1;
+  const intptr_t raw_length =
+      (entry + 1 < static_cast<intptr_t>(rodata->length))
+          ? (instructions_table_.EntryPointAt(entry + 1) -
+             instructions_table_.EntryPointAt(entry))
+          : 0;
+  stats_.Record(LinkOracle::RunTarget::cpu, raw_length);
 #else
   ASSERT(!deferred);
   InstructionsPtr instr = image_reader_->GetInstructionsAt(Read<uint32_t>());
@@ -10475,6 +10550,8 @@ ApiErrorPtr FullSnapshotReader::ReadProgramSnapshot() {
   }
 
   InitializeBSS();
+
+  deserializer.PrintShorebirdStats();
 
   return ApiError::null();
 }

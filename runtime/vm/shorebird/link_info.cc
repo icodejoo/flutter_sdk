@@ -55,6 +55,18 @@ DEFINE_FLAG(charp,
             nullptr,
             "Print dispatch table link debug information to the given file");
 
+// Their description string, verbatim. A bool, not a charp: their engine reads
+// it with `ldrb` and compares against 1.
+//
+// Both sides of the fork have one. In gen_snapshot it gates the three-stage
+// object-pool mapping report, which is still blocked -- see the spike README.
+// In the engine it gates Deserializer::PrintShorebirdStats, which is not, so
+// this is half implemented on purpose rather than by omission.
+DEFINE_FLAG(bool,
+            print_shorebird_info,
+            false,
+            "Print shorebird information");
+
 DEFINE_FLAG(charp,
             print_dd_function_identity_to,
             nullptr,
