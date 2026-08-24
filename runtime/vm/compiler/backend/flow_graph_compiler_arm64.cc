@@ -664,7 +664,15 @@ void FlowGraphCompiler::EmitIndirectStaticCall(
     const Array& arguments_descriptor) {
   ASSERT(CanCallDart());
   ASSERT(dd_slot >= 0);
-  if (!arguments_descriptor.IsNull()) {
+  // Gate on the callee, exactly as EmitOptimizedStaticCall above does, and not
+  // on whether a descriptor exists -- ToArgumentsDescriptor always builds one,
+  // so "is it null" is never false and this loaded unconditionally.
+  //
+  // ⚠️ This was changed while chasing a wrong-argument bug and did not fix it;
+  // the cause was the calling convention, in FlowGraph::InsertMoveArguments.
+  // Kept because it matches EmitOptimizedStaticCall, not because it repaired
+  // anything -- writing it up as the fix would leave a false lead behind.
+  if (function.PrologueNeedsArgumentsDescriptor()) {
     __ LoadObject(ARGS_DESC_REG, arguments_descriptor);
   }
   CLOBBERS_LR({

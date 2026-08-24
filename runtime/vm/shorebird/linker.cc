@@ -393,7 +393,9 @@ void BuildKeyMap(Thread* thread, Zone* zone, KeyMap* out) {
   Class& cls = Class::Handle(zone);
   Array& functions = Array::Handle(zone);
   Function& function = Function::Handle(zone);
+#if !defined(DART_PRECOMPILED_RUNTIME)
   Code& code = Code::Handle(zone);
+#endif
 
   for (intptr_t i = 0; i < libraries.Length(); i++) {
     library ^= libraries.At(i);
@@ -413,11 +415,22 @@ void BuildKeyMap(Thread* thread, Zone* zone, KeyMap* out) {
         }
       }
 
+#if !defined(DART_PRECOMPILED_RUNTIME)
+      // Class::allocation_stub() only exists while compiling: the AOT runtime
+      // has no per-class allocation stubs to hand out. This file is in the
+      // runtime's source list as well as gen_snapshot's, so without the guard
+      // the AOT runtime does not build at all -- which is how this was found,
+      // the first time anything tried to link dartaotruntime here.
+      //
+      // Guarding rather than stubbing is safe because BuildKeyMap is reached
+      // only from ResolveDDSlots, and that runs inside Precompiler::DoCompile-
+      // All. In an AOT runtime build the whole function is unreachable.
       code = cls.allocation_stub();
       if (!code.IsNull()) {
         (*out)[FunctionKey::ForAllocStub(cls)].push_back(
             static_cast<uword>(code.ptr()));
       }
+#endif  // !defined(DART_PRECOMPILED_RUNTIME)
     }
   }
 }

@@ -652,10 +652,15 @@ class Thread : public ThreadState, public IntrusiveDListEntry<Thread> {
   // indirect_static_call_table_offset() and never a literal -- hardcoding
   // 0x978 would read an unrelated field of our Thread and the mistake would
   // look like a table-contents bug rather than an offset bug.
-  uword indirect_static_call_table() const {
+  // const uword* rather than uword: that is the type their engine's dSYM gives
+  // it (thread.h:1685), and it is what dispatch_table_array_ carries one
+  // mechanism over. Emitted code cannot tell the difference -- it loads the
+  // word and dereferences it either way -- but this makes it read as what it
+  // is, a borrowed pointer into storage IsolateGroup owns.
+  const uword* indirect_static_call_table() const {
     return indirect_static_call_table_;
   }
-  void set_indirect_static_call_table(uword v) {
+  void set_indirect_static_call_table(const uword* v) {
     indirect_static_call_table_ = v;
   }
   static intptr_t indirect_static_call_table_offset() {
@@ -1837,7 +1842,7 @@ class Thread : public ThreadState, public IntrusiveDListEntry<Thread> {
   uword resume_on_cpu_entry_point_ = 0;
   uword base_instructions_entry_point_ = 0;
   uword base_instructions_end_ = 0;
-  uword indirect_static_call_table_ = 0;
+  const uword* indirect_static_call_table_ = nullptr;
 
   explicit Thread(bool is_bootstrapping);
 

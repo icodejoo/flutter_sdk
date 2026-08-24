@@ -2292,6 +2292,11 @@ void FlowGraph::InsertRecordBoxing(Definition* def) {
     target = &(call->interface_target());
   } else if (auto* call = def->AsDispatchTableCall()) {
     target = &(call->interface_target());
+  } else if (auto* call = def->AsIndirectStaticCall()) {
+    // Same reason as in InsertMoveArguments: a DD-routed call returns whatever
+    // its target returns, records included, and the unboxing metadata is read
+    // off the target either way.
+    target = &(call->function());
   } else {
     UNREACHABLE();
   }
@@ -3286,6 +3291,17 @@ void FlowGraph::InsertMoveArguments() {
         target = dispatch_call->interface_target().ptr();
       } else if (auto cachable_call = instruction->AsCachableIdempotentCall()) {
         target = cachable_call->function().ptr();
+      } else if (auto indirect_call = instruction->AsIndirectStaticCall()) {
+        // Shorebird: the dispatch changed, the calling convention did not. Miss
+        // this and target stays null, ComputeCallingConvention falls back to
+        // passing everything on the stack, and the callee -- which was compiled
+        // for registers -- reads its arguments from the wrong place.
+        //
+        // That is what a DD-routed RangeError.checkValidRange did: "Not in
+        // inclusive range 0..8: 4455421777", an address where a length belonged.
+        // Silent, target-dependent, and invisible to every check that reads the
+        // emitted call sites rather than running them.
+        target = indirect_call->function().ptr();
       }
 
       MoveArgumentsArray* arguments =

@@ -433,6 +433,23 @@ class IsolateGroup : public IntrusiveDListEntry<IsolateGroup> {
     dispatch_table_snapshot_size_ = size;
   }
 
+  // Shorebird's DD table, live form: entry points indexed by dd_slot, which is
+  // what IndirectStaticCallInstr's emitted sequence loads and branches to. Note
+  // it is a bare uword[] and not wrapped the way DispatchTable is -- theirs is
+  // a unique_ptr<unsigned long[]> plus a size, straight on IsolateGroup (engine
+  // dSYM, isolate.h:987-988, at 0x450 and 0x458).
+  const uword* indirect_static_call_table() const {
+    return indirect_static_call_table_.get();
+  }
+  intptr_t indirect_static_call_table_size() const {
+    return indirect_static_call_table_size_;
+  }
+  void set_indirect_static_call_table(std::unique_ptr<uword[]> table,
+                                      intptr_t size) {
+    indirect_static_call_table_ = std::move(table);
+    indirect_static_call_table_size_ = size;
+  }
+
   ClassTableAllocator* class_table_allocator() {
     return &class_table_allocator_;
   }
@@ -970,6 +987,13 @@ class IsolateGroup : public IntrusiveDListEntry<IsolateGroup> {
   std::unique_ptr<DispatchTable> dispatch_table_;
   const uint8_t* dispatch_table_snapshot_ = nullptr;
   intptr_t dispatch_table_snapshot_size_ = 0;
+  // Shorebird: theirs sits in exactly this position, right after the dispatch
+  // table's fields and before saved_unlinked_calls_ (engine dSYM, isolate.h:987
+  // and :988). Placed by name rather than by offset -- ours is at a different
+  // address because our IsolateGroup differs elsewhere, and matching the
+  // neighbourhood is what makes the intent legible.
+  std::unique_ptr<uword[]> indirect_static_call_table_;
+  intptr_t indirect_static_call_table_size_ = 0;
   std::shared_ptr<FieldTable> initial_field_table_;
   std::shared_ptr<FieldTable> sentinel_field_table_;
   std::shared_ptr<FieldTable> shared_initial_field_table_;

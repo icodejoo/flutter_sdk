@@ -669,6 +669,8 @@ void Precompiler::DoCompileAll() {
       ProgramVisitor::Dedup(T);
     }
 
+    RefreshIndirectStaticCallTable();
+
     PruneDictionaries();
 
     if (retained_reasons_writer_ != nullptr) {
@@ -2190,7 +2192,72 @@ void Precompiler::FinalizeIndirectStaticCallTable() {
   for (const auto& entry : builder.slot_to_code()) {
     table.SetAt(entry.first, *entry.second);
   }
-  IG->object_store()->set_indirect_static_call_table(table);
+
+  // Slots below max_slot that no Code claimed are still null here, and null is
+  // not a value this table can carry: their Deserializer::ReadIndirectStatic-
+  // CallTable treats a zero reference as fatal rather than as an absent entry,
+  // the way ReadDispatchTable treats zero as "use the null-error stub". So the
+  // gap has to be closed before serialization, and their own linker report
+  // names the closure -- "unrewritten-null filled with sentinel".
+  //
+  // ⚠️ Which Code they use as that sentinel is not established. The phase this
+  // reproduces shows no fill loop, so theirs may fill from the linker instead.
+  // dispatch_table_null_error_stub is upstream's answer to the identical
+  // question one table over: a slot that must exist and must not be called.
+  const Code& sentinel = StubCode::DispatchTableNullError();
+  ASSERT(!sentinel.IsNull());
+  Object& entry = Object::Handle(Z);
+  for (intptr_t i = 0, n = table.Length(); i < n; i++) {
+    entry = table.At(i);
+    if (entry.IsNull()) {
+      table.SetAt(i, sentinel);
+    }
+  }
+
+  IG->object_store()->set_indirect_static_call_table_code_entries(table);
+}
+
+// The table is built before DropFunctions, because the retain pass above has to
+// run before anything is dropped. DiscardCodeObjects and ProgramVisitor::Dedup
+// come after, and both can leave a slot holding a Code object that is no longer
+// its function's current one -- a discarded duplicate that happens to share
+// Instructions with the survivor.
+//
+// That is not a cosmetic difference. The serializer pushes every slot's Code as
+// a root, so a stale duplicate becomes reachable, and two Code objects with one
+// Instructions trips CodeSerializationCluster::Insert's
+// RELEASE_ASSERT(!FLAG_precompiled_mode). It cost a real snapshot: gen_snapshot
+// died at app_snapshot.cc:2791 the first time a mapping covering the whole
+// program was run through it, and nothing before that point had noticed,
+// because every check until then read the emitted call sites rather than
+// loading the result.
+//
+// ⚠️ Theirs does all of this in one pass at the earlier position, with no
+// refresh that the disassembly shows. Either their ordering differs or they
+// reconcile it somewhere not yet found; this step is ours, and it is here
+// because the snapshot does not otherwise load.
+void Precompiler::RefreshIndirectStaticCallTable() {
+  HANDLESCOPE(T);
+
+  const Array& table = Array::Handle(
+      Z, IG->object_store()->indirect_static_call_table_code_entries());
+  if (table.IsNull()) return;
+
+  Code& code = Code::Handle(Z);
+  Object& owner = Object::Handle(Z);
+  Function& function = Function::Handle(Z);
+
+  for (intptr_t i = 0, n = table.Length(); i < n; i++) {
+    code ^= table.At(i);
+    if (code.IsNull()) continue;
+    owner = code.owner();
+    if (!owner.IsFunction()) continue;  // The sentinel stub owns nothing.
+    function ^= owner.ptr();
+    if (!function.HasCode()) continue;
+    if (function.CurrentCode() != code.ptr()) {
+      table.SetAt(i, Code::Handle(Z, function.CurrentCode()));
+    }
+  }
 }
 
 void Precompiler::ReplaceFunctionStaticCallEntries() {
