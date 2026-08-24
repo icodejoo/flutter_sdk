@@ -603,6 +603,45 @@ class Thread : public ThreadState, public IntrusiveDListEntry<Thread> {
     return OFFSET_OF(Thread, exit_safepoint_entry_point_);
   }
 
+  // Their 0x288 / 0x290 / 0x700 / 0x708, read by the Resume stub. The first two
+  // are the ResumeOnSimulator and ResumeOnCPU entry points; the last two bound
+  // the base snapshot's instruction range, which is how Resume decides whether
+  // a resume PC is base code the CPU can run or patch code the simulator must
+  // interpret.
+  uword resume_on_simulator_entry_point() const {
+    return resume_on_simulator_entry_point_;
+  }
+  void set_resume_on_simulator_entry_point(uword v) {
+    resume_on_simulator_entry_point_ = v;
+  }
+  static intptr_t resume_on_simulator_entry_point_offset() {
+    return OFFSET_OF(Thread, resume_on_simulator_entry_point_);
+  }
+
+  uword resume_on_cpu_entry_point() const { return resume_on_cpu_entry_point_; }
+  void set_resume_on_cpu_entry_point(uword v) {
+    resume_on_cpu_entry_point_ = v;
+  }
+  static intptr_t resume_on_cpu_entry_point_offset() {
+    return OFFSET_OF(Thread, resume_on_cpu_entry_point_);
+  }
+
+  uword base_instructions_entry_point() const {
+    return base_instructions_entry_point_;
+  }
+  void set_base_instructions_entry_point(uword v) {
+    base_instructions_entry_point_ = v;
+  }
+  static intptr_t base_instructions_entry_point_offset() {
+    return OFFSET_OF(Thread, base_instructions_entry_point_);
+  }
+
+  uword base_instructions_end() const { return base_instructions_end_; }
+  void set_base_instructions_end(uword v) { base_instructions_end_ = v; }
+  static intptr_t base_instructions_end_offset() {
+    return OFFSET_OF(Thread, base_instructions_end_);
+  }
+
   TaskKind task_kind() const {
     return task_kind_.load(std::memory_order_acquire);
   }
@@ -1774,6 +1813,10 @@ class Thread : public ThreadState, public IntrusiveDListEntry<Thread> {
   uword simulator_call_from_ffi_ = 0;
   uword enter_safepoint_entry_point_ = 0;
   uword exit_safepoint_entry_point_ = 0;
+  uword resume_on_simulator_entry_point_ = 0;
+  uword resume_on_cpu_entry_point_ = 0;
+  uword base_instructions_entry_point_ = 0;
+  uword base_instructions_end_ = 0;
 
   explicit Thread(bool is_bootstrapping);
 
