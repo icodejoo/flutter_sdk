@@ -45,10 +45,14 @@ void CPUToSimConfig::GetStubCodeRange(uword& code_start, uword& code_end) {
   code_end = code_start + static_cast<uword>(stub.Size());
 }
 
-// Sim->CPU. The shared body is still a breakpoint placeholder, but reporting the
-// real range is correct regardless: it is what makes EnsureStubPage map a page
-// and lets AllocateMetadata hand out pads. Nothing may *enter* a pad until the
-// real body replaces the breakpoint.
+// Sim->CPU. This said the shared body was still a breakpoint placeholder. It is
+// not: GenerateTransitionDartToCpuIfNeededStub emits all seven instructions,
+// pinned to 28 bytes by an ASSERT_EQUAL against shared_body_size. The `brk` in
+// it is part of the transcription -- kRunDartOnCPUCode, the code the simulator
+// traps on to hand control back to the CPU -- not a stand-in for missing work.
+//
+// Second stale comment of its kind found in this file; the other one had
+// CPUToSimConfig reporting an empty stub range long after the body landed.
 void SimToCPUConfig::GetStubCodeRange(uword& code_start, uword& code_end) {
   if (!StubCode::HasBeenInitialized()) {
     // Consulted before StubCode::Init() -- politely report "no stub yet"
