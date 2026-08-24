@@ -642,6 +642,26 @@ class Thread : public ThreadState, public IntrusiveDListEntry<Thread> {
     return OFFSET_OF(Thread, base_instructions_end_);
   }
 
+  // Shorebird: base of the DD table -- the Array that
+  // Precompiler::FinalizeIndirectStaticCallTable builds, indexed by dd_slot.
+  // IndirectStaticCallInstr::EmitNativeCode dispatches through this.
+  //
+  // Theirs is at Thread+0x978. Ours cannot be: their Shorebird block sits in
+  // the middle of Thread and ours is appended, for the reason spelled out at
+  // is_simulating() above. Generated code must go through
+  // indirect_static_call_table_offset() and never a literal -- hardcoding
+  // 0x978 would read an unrelated field of our Thread and the mistake would
+  // look like a table-contents bug rather than an offset bug.
+  uword indirect_static_call_table() const {
+    return indirect_static_call_table_;
+  }
+  void set_indirect_static_call_table(uword v) {
+    indirect_static_call_table_ = v;
+  }
+  static intptr_t indirect_static_call_table_offset() {
+    return OFFSET_OF(Thread, indirect_static_call_table_);
+  }
+
   TaskKind task_kind() const {
     return task_kind_.load(std::memory_order_acquire);
   }
@@ -1817,6 +1837,7 @@ class Thread : public ThreadState, public IntrusiveDListEntry<Thread> {
   uword resume_on_cpu_entry_point_ = 0;
   uword base_instructions_entry_point_ = 0;
   uword base_instructions_end_ = 0;
+  uword indirect_static_call_table_ = 0;
 
   explicit Thread(bool is_bootstrapping);
 

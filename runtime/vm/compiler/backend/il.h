@@ -455,6 +455,9 @@ struct InstrAttrs {
   M(PolymorphicInstanceCall, _)                                                \
   M(DispatchTableCall, _)                                                      \
   M(StaticCall, _)                                                             \
+  /* Shorebird: a static call that dispatches through the DD table instead of */ \
+  /* a direct branch, so the target can be repointed when a patch is linked.  */ \
+  M(IndirectStaticCall, _)                                                     \
   M(CachableIdempotentCall, _)                                                 \
   M(LoadLocal, kNoGC)                                                          \
   M(DropTemps, kNoGC)                                                          \
@@ -5788,6 +5791,91 @@ class StaticCallInstr : public TemplateDartCall<0> {
   const class BinaryFeedback* binary_ = nullptr;
 
   DISALLOW_COPY_AND_ASSIGN(StaticCallInstr);
+};
+
+// Shorebird: a static call dispatched through the DD table.
+//
+// Where StaticCallInstr emits a direct branch to its target, this loads an
+// entry out of Thread::indirect_static_call_table_ at index dd_slot() and calls
+// through it. The original target is still recorded in the snapshot's
+// static-call table -- EmitNativeCode passes function_ to AddStaticCallTarget
+// -- so the call site still says what it originally meant while the table entry
+// remains repointable. That is what makes a patched target reachable.
+//
+// Shape reproduced from their gen_snapshot; see
+// spikes/shorebird_linkinfo_oracle/README.md. It is StaticCallInstr on the same
+// TemplateDartCall<0> base with ic_data_ and call_count_ dropped -- an AOT-only
+// call has no use for either -- which is why function_ lands at 0xc0 in their
+// binary where upstream's is at 0xd0.
+class IndirectStaticCallInstr : public TemplateDartCall<0> {
+ public:
+  IndirectStaticCallInstr(const InstructionSource& source,
+                          const Function& function,
+                          intptr_t dd_slot,
+                          intptr_t type_args_len,
+                          const Array& argument_names,
+                          InputsArray&& arguments,
+                          intptr_t deopt_id)
+      : TemplateDartCall(deopt_id,
+                         type_args_len,
+                         argument_names,
+                         std::move(arguments),
+                         source),
+        function_(function),
+        dd_slot_(dd_slot),
+        result_type_(nullptr),
+        shorebird_flags_(0) {
+    DEBUG_ASSERT(function.IsNotTemporaryScopedHandle());
+    ASSERT(!function.IsNull());
+    ASSERT(dd_slot >= 0);
+  }
+
+  DECLARE_INSTRUCTION(IndirectStaticCall)
+
+  const Function& function() const { return function_; }
+
+  // Index into Thread::indirect_static_call_table_. The name is theirs: their
+  // PrintOperandsTo formats this field with " %s<%" Pd "> [dd_slot=%" Pd "]".
+  intptr_t dd_slot() const { return dd_slot_; }
+
+  virtual intptr_t ArgumentsSize() const;
+
+  virtual Representation RequiredInputRepresentation(intptr_t idx) const;
+  virtual Representation representation() const;
+
+  virtual bool ComputeCanDeoptimize() const { return false; }
+  virtual bool CanBecomeDeoptimizationTarget() const { return true; }
+  virtual intptr_t DeoptimizationTarget() const { return deopt_id(); }
+  virtual bool HasUnknownSideEffects() const { return true; }
+  virtual bool CanCallDart() const { return true; }
+
+  virtual CompileType ComputeType() const;
+
+  PRINT_OPERANDS_TO_SUPPORT
+
+#define FIELD_LIST(F)                                                          \
+  F(const Function&, function_)                                                \
+  F(const intptr_t, dd_slot_)                                                  \
+  F(CompileType*, result_type_)                                                \
+  F(int32_t, shorebird_flags_)
+
+  DECLARE_INSTRUCTION_SERIALIZABLE_FIELDS(IndirectStaticCallInstr,
+                                          TemplateDartCall,
+                                          FIELD_LIST)
+#undef FIELD_LIST
+
+ private:
+  // shorebird_flags_ is at 0xd8 in their layout and is deliberately NOT given a
+  // meaning. It is not a renamed upstream field: dropping ic_data_/call_count_
+  // makes 0xd8 land on upstream's is_known_list_constructor_/entry_kind_/
+  // identity_ span, and all three are excluded -- the first is a bool where the
+  // load is `ldr w`, the second is contradicted by EmitNativeCode passing a
+  // hardcoded 0 for entry kind, and the third is 8 bytes because AliasIdentity
+  // wraps an intptr_t. So they added it, four oracles decline to name it, and
+  // there is no upstream counterpart to borrow a meaning from. The name says
+  // where it lives and nothing about what it means, on purpose.
+
+  DISALLOW_COPY_AND_ASSIGN(IndirectStaticCallInstr);
 };
 
 // A call to a function which has no side effects and of which the result can

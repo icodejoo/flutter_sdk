@@ -635,6 +635,47 @@ void FlowGraphCompiler::EmitDispatchTableCall(
   });
 }
 
+// Shorebird. Their sequence, from IndirectStaticCallInstr::EmitNativeCode at
+// 0x1002a3e28: load the table base out of Thread, scale dd_slot by the word
+// size, add, and call through the resulting address.
+//
+// ⚠️ Thread::indirect_static_call_table_offset() rather than their literal
+// 0x978. Their Shorebird block sits mid-Thread and ours is appended, so 0x978
+// would read an unrelated field here -- and the symptom would look like a
+// corrupt table rather than a wrong offset.
+void FlowGraphCompiler::EmitIndirectStaticCall(
+    intptr_t dd_slot,
+    const Function& function,
+    const Array& arguments_descriptor) {
+  ASSERT(CanCallDart());
+  ASSERT(dd_slot >= 0);
+  if (!arguments_descriptor.IsNull()) {
+    __ LoadObject(ARGS_DESC_REG, arguments_descriptor);
+  }
+  CLOBBERS_LR({
+    // dart::Thread rather than compiler::target::Thread: the offset table the
+    // target mirror reads from is generated and does not know about fields we
+    // added. The existing Shorebird stubs reach their Thread fields the same
+    // way -- see stub_code_compiler_arm64.cc's use of
+    // dart::Thread::simulator_execute_offset().
+    __ LoadFromOffset(TMP, THR,
+                      dart::Thread::indirect_static_call_table_offset());
+    __ AddImmediate(LR, TMP, dd_slot * compiler::target::kWordSize);
+    __ Call(compiler::Address(LR, 0));
+  });
+
+  // Record the original target even though the branch went through the table.
+  // This is what keeps a patched call site attributable: the snapshot's
+  // static-call table still says which function this site was for. Done here
+  // rather than at the IL site because AddStaticCallTarget is private to
+  // FlowGraphCompiler.
+  //
+  // kNormal unconditionally -- theirs passes a hardcoded 0 rather than reading
+  // any field, which is one of the three reasons the 32-bit field at 0xd8 was
+  // ruled out as entry_kind_.
+  AddStaticCallTarget(function, Code::EntryKind::kNormal);
+}
+
 Condition FlowGraphCompiler::EmitEqualityRegConstCompare(
     Register reg,
     const Object& obj,

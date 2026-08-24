@@ -921,6 +921,27 @@ void EqualityCompareInstr::PrintOperandsTo(BaseTextBuffer* f) const {
   right()->PrintTo(f);
 }
 
+// Shorebird. The format string is theirs byte for byte: it sits at 0x1004cbd3e
+// in their gen_snapshot and reads " %s<%ld> [dd_slot=%ld]". This is where the
+// name `dd_slot` comes from -- it is what their own printer calls the field at
+// 0xc8, which is why that field carries a name and the one at 0xd8 does not.
+//
+// Note the difference from StaticCallInstr below: upstream's format ends in a
+// space, theirs ends at the `]` and emits the separator only when arguments
+// follow. Their disassembly gates it on `cmp x0, #1`.
+void IndirectStaticCallInstr::PrintOperandsTo(BaseTextBuffer* f) const {
+  f->Printf(" %s<%" Pd "> [dd_slot=%" Pd "]",
+            String::Handle(function().name()).ToCString(), type_args_len(),
+            dd_slot());
+  if (ArgumentCount() > 0) {
+    f->AddString(" ");
+  }
+  for (intptr_t i = 0; i < ArgumentCount(); ++i) {
+    if (i > 0) f->AddString(", ");
+    ArgumentValueAt(i)->PrintTo(f);
+  }
+}
+
 void StaticCallInstr::PrintOperandsTo(BaseTextBuffer* f) const {
   f->Printf(" %s<%" Pd "> ", String::Handle(function().name()).ToCString(),
             type_args_len());
