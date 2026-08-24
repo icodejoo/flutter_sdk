@@ -816,17 +816,17 @@ static void InitializeShorebirdLinkData() {
       if (stream.PendingBytes() > 0) {
         auto mapping = std::make_unique<dart::DDSlotMapping>();
         if (!mapping->ReadFromStream(&stream)) {
-          // TODO(slice-2c): DDSlotMapping::ReadFromStream is a documented stub
-          // that always returns false; the wire format at 0x100198fb0 has not
-          // been disassembled. Trailing bytes are therefore expected to land
-          // here for now. Warn rather than fail so a voters-only file still
-          // works, but say so explicitly -- silence here would hide a real
-          // parse failure once the stub is implemented.
+          // ReadFromStream is implemented now, so reaching here means the
+          // trailing bytes are genuinely malformed rather than merely
+          // unparseable-by-us. Still a warning rather than an exit: a
+          // voters-only file is normal on a base build, and this branch cannot
+          // distinguish "no mapping section" from "corrupt mapping section" --
+          // both leave bytes unconsumed. What it must not do is stay silent,
+          // which would hide the corrupt case entirely.
           Syslog::PrintErr(
               "Warning: %" Pd
-              " trailing bytes in --dd_slot_mapping=%s were not consumed; "
-              "DDSlotMapping::ReadFromStream is not yet implemented (stub). "
-              "Proceeding with voters only.\n",
+              " trailing bytes in --dd_slot_mapping=%s were not consumed as a "
+              "DDSlotMapping. Proceeding with voters only.\n",
               stream.PendingBytes(), dd_slot_mapping_filename);
         } else {
           dart::ShorebirdLinker::shared()->InitializeWithDDSlotMapping(
@@ -840,17 +840,22 @@ static void InitializeShorebirdLinkData() {
       }
     } else {
       // Not a DDSlotVoters stream, so this must be a bare DDSlotMapping.
-      // ReadFromStream is a stub returning false, so this path REJECTS rather
-      // than silently succeeding. Without the exit, a wrong file would take the
-      // stub path and exit 0, leaving the sniffing branch untestable and making
-      // a mistyped filename look like success.
+      // ReadFromStream is implemented now, so unlike before this branch can
+      // succeed -- a mapping-only file is a legitimate input rather than a
+      // guaranteed rejection.
+      //
+      // The error message below stays distinct from the DDSlotVoters one on
+      // purpose. Both paths exit 255 on a bad file, so the exit code cannot
+      // tell them apart and any test of the format sniff has to assert on the
+      // message. That was established by negative control: forcing this branch
+      // unconditionally still exits 255 on a non-voters file and is
+      // distinguishable only by which message it prints.
       dart::ReadStream stream(buf, static_cast<intptr_t>(file_len));
       auto mapping = std::make_unique<dart::DDSlotMapping>();
       if (!mapping->ReadFromStream(&stream)) {
         Syslog::PrintErr(
             "Error: --dd_slot_mapping=%s is neither a DDSlotVoters stream "
-            "(magic 0x%X, got 0x%X) nor a parseable DDSlotMapping "
-            "(DDSlotMapping::ReadFromStream is not yet implemented).\n\n",
+            "(magic 0x%X, got 0x%X) nor a parseable DDSlotMapping.\n\n",
             dd_slot_mapping_filename, dart::DDSlotVoters::kMagic, sniff);
         free(buf);
         exit(kErrorExitCode);
