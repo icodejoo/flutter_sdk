@@ -1564,6 +1564,46 @@ CompileType StaticCallInstr::ComputeType() const {
   return result;
 }
 
+// Shorebird: the same inference as StaticCallInstr above, minus the
+// list-factory branch. That branch keys off is_known_list_constructor_, which
+// their instruction does not carry -- it is a bool, and the field at 0xd8 is
+// loaded 32-bit, which is part of how that candidate was ruled out.
+//
+// Note what is deliberately absent: no attempt to sharpen the type from the
+// target's body. The table entry is repointed when a patch is linked, so
+// anything inferred from the pre-patch target would be a claim about code that
+// may not be the code that runs.
+CompileType IndirectStaticCallInstr::ComputeType() const {
+  CompileType* const inferred_type = result_type_;
+
+  intptr_t inferred_cid = kDynamicCid;
+  bool is_nullable = CompileType::kCanBeNull;
+  if (inferred_type != nullptr) {
+    if (inferred_type->IsNullableInt()) {
+      TraceStrongModeType(this, inferred_type);
+      return *inferred_type;
+    }
+    inferred_cid = inferred_type->ToNullableCid();
+    is_nullable = inferred_type->is_nullable();
+  }
+
+  if (function_.has_pragma()) {
+    const intptr_t cid = MethodRecognizer::ResultCidFromPragma(function_);
+    if (cid != kDynamicCid) {
+      return CompileType::FromCid(cid);
+    }
+  }
+
+  const AbstractType& result_type =
+      AbstractType::ZoneHandle(function().result_type());
+  CompileType result(is_nullable && !result_type.IsStrictlyNonNullable(),
+                     CompileType::kCannotBeSentinel,
+                     inferred_cid == kDynamicCid ? kIllegalCid : inferred_cid,
+                     &result_type);
+  TraceStrongModeType(this, &result);
+  return result;
+}
+
 CompileType LoadLocalInstr::ComputeType() const {
   if (local().needs_covariant_check_in_method()) {
     // We may not yet have checked the actual type of the parameter value.

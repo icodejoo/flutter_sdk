@@ -5478,6 +5478,32 @@ Representation StaticCallInstr::representation() const {
   return FlowGraph::ReturnRepresentationOf(function());
 }
 
+// Shorebird: an indirect static call keeps the direct call's convention --
+// same arguments, same layout, same return representation. Only the dispatch
+// differs, so these delegate to function() exactly as StaticCallInstr does
+// above. Divergence here would mean a patched target could not satisfy the
+// call site it replaces.
+Representation IndirectStaticCallInstr::RequiredInputRepresentation(
+    intptr_t idx) const {
+  if (type_args_len() > 0 || function().IsFactory()) {
+    if (idx == 0) {
+      return kTagged;
+    }
+    idx--;
+  }
+  return FlowGraph::ParameterRepresentationAt(function(), idx);
+}
+
+intptr_t IndirectStaticCallInstr::ArgumentsSize() const {
+  return FlowGraph::ComputeArgumentsSizeInWords(
+             function(), ArgumentCountWithoutTypeArgs()) +
+         ((type_args_len() > 0) ? 1 : 0);
+}
+
+Representation IndirectStaticCallInstr::representation() const {
+  return FlowGraph::ReturnRepresentationOf(function());
+}
+
 const CallTargets& StaticCallInstr::Targets() {
   if (targets_ == nullptr) {
     Zone* zone = Thread::Current()->zone();
@@ -5950,6 +5976,39 @@ void StaticCallInstr::EmitNativeCode(FlowGraphCompiler* compiler) {
                                ArgumentAt(0));
     }
   }
+}
+
+LocationSummary* IndirectStaticCallInstr::MakeLocationSummary(
+    Zone* zone,
+    bool optimizing) const {
+  return MakeCallSummary(zone, this);
+}
+
+// Shorebird. Their EmitNativeCode at 0x1002a3e28 builds the arguments
+// descriptor and IC data exactly as a static call does, then dispatches through
+// the DD table instead of branching to the target -- and still hands the
+// original function to AddStaticCallTarget.
+//
+// That last line is the load-bearing one. The snapshot's static-call table
+// therefore still records what this call site originally meant, while the DD
+// table entry it dispatches through stays repointable. Drop it and the call
+// becomes patchable but anonymous: nothing downstream could say which function
+// the site was for.
+//
+// The entry kind is kNormal unconditionally. Theirs passes a hardcoded 0 rather
+// than reading a field, which is one of the three reasons the 32-bit field at
+// 0xd8 could be ruled out as entry_kind_.
+void IndirectStaticCallInstr::EmitNativeCode(FlowGraphCompiler* compiler) {
+  ArgumentsInfo args_info(type_args_len(), ArgumentCount(), ArgumentsSize(),
+                          argument_names());
+  const Array& arguments_descriptor =
+      Array::ZoneHandle(compiler->zone(), args_info.ToArgumentsDescriptor());
+
+  compiler->EmitIndirectStaticCall(dd_slot(), function(),
+                                   arguments_descriptor);
+  compiler->EmitCallsiteMetadata(source(), deopt_id(),
+                                 UntaggedPcDescriptors::kOther, locs(), env());
+  compiler->EmitDropArguments(ArgumentsSize());
 }
 
 CachableIdempotentCallInstr::CachableIdempotentCallInstr(

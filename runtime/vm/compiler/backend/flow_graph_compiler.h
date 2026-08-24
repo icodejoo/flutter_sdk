@@ -772,6 +772,14 @@ class FlowGraphCompiler : public ValueObject {
   void EmitDispatchTableCall(int32_t selector_offset,
                              const Array& arguments_descriptor);
 
+  // Shorebird: dispatch a static call through the DD table rather than
+  // branching straight to the target, so a patch can repoint the entry.
+  // Loads Thread::indirect_static_call_table_, indexes it by dd_slot, and
+  // calls through the loaded entry.
+  void EmitIndirectStaticCall(intptr_t dd_slot,
+                              const Function& function,
+                              const Array& arguments_descriptor);
+
   Condition EmitEqualityRegConstCompare(Register reg,
                                         const Object& obj,
                                         bool needs_number_check,
