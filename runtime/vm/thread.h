@@ -529,6 +529,54 @@ class Thread : public ThreadState, public IntrusiveDListEntry<Thread> {
     return OFFSET_OF(Thread, is_simulating_);
   }
 
+  // The rest of their Shorebird block. Names and order are theirs, from the
+  // Flutter dSYM; only the offsets differ, for the reason above.
+  //
+  //   dart_state_is_on_cpu_       1 while Dart is running on the real CPU. The
+  //                               transition stubs assert its value and toggle
+  //                               it, so a stub entered in the wrong state
+  //                               traps rather than corrupting the switch.
+  //   simulator_csp_              C stack the CPU->Sim body switches SP to
+  //                               before calling into the simulator.
+  //   simulator_async_resume_pc_  where an async resume re-enters. Their
+  //                               Resume* stubs read it; nothing here does yet.
+  //   simulator_execute_          Simulator::Execute, called through the
+  //                               Thread so the stub needs no relocation.
+  //   simulator_call_from_ffi_    the FFI trampoline's entry into the
+  //                               simulator, used by their
+  //                               CallSimulatorFromFfiTrampoline stub.
+  uword dart_state_is_on_cpu() const { return dart_state_is_on_cpu_; }
+  void set_dart_state_is_on_cpu(uword v) { dart_state_is_on_cpu_ = v; }
+  static intptr_t dart_state_is_on_cpu_offset() {
+    return OFFSET_OF(Thread, dart_state_is_on_cpu_);
+  }
+
+  uword simulator_csp() const { return simulator_csp_; }
+  void set_simulator_csp(uword v) { simulator_csp_ = v; }
+  static intptr_t simulator_csp_offset() {
+    return OFFSET_OF(Thread, simulator_csp_);
+  }
+
+  uword simulator_async_resume_pc() const { return simulator_async_resume_pc_; }
+  void set_simulator_async_resume_pc(uword v) {
+    simulator_async_resume_pc_ = v;
+  }
+  static intptr_t simulator_async_resume_pc_offset() {
+    return OFFSET_OF(Thread, simulator_async_resume_pc_);
+  }
+
+  uword simulator_execute() const { return simulator_execute_; }
+  void set_simulator_execute(uword v) { simulator_execute_ = v; }
+  static intptr_t simulator_execute_offset() {
+    return OFFSET_OF(Thread, simulator_execute_);
+  }
+
+  uword simulator_call_from_ffi() const { return simulator_call_from_ffi_; }
+  void set_simulator_call_from_ffi(uword v) { simulator_call_from_ffi_ = v; }
+  static intptr_t simulator_call_from_ffi_offset() {
+    return OFFSET_OF(Thread, simulator_call_from_ffi_);
+  }
+
   TaskKind task_kind() const {
     return task_kind_.load(std::memory_order_acquire);
   }
@@ -1684,9 +1732,17 @@ class Thread : public ThreadState, public IntrusiveDListEntry<Thread> {
 
   std::unique_ptr<VirtualMemory> regexp_backtracking_stack_cache_ = nullptr;
 
-  // Shorebird. Deliberately last -- see is_simulating() for why this is
-  // appended rather than placed where theirs sits.
+  // Shorebird. Deliberately last -- see is_simulating() for why these are
+  // appended rather than placed where theirs sit. Theirs form one contiguous
+  // run at 0x8d8..0x900 (is_simulating_, dart_state_is_on_cpu_,
+  // simulator_csp_, simulator_async_resume_pc_, simulator_execute_,
+  // simulator_call_from_ffi_); ours keep that order but not those offsets.
   uword is_simulating_ = 0;
+  uword dart_state_is_on_cpu_ = 0;
+  uword simulator_csp_ = 0;
+  uword simulator_async_resume_pc_ = 0;
+  uword simulator_execute_ = 0;
+  uword simulator_call_from_ffi_ = 0;
 
   explicit Thread(bool is_vm_isolate);
 
