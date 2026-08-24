@@ -835,6 +835,131 @@ ISOLATE_UNIT_TEST_CASE(StubCode_ShorebirdSafepointStubsMatchTheirBytes) {
                               Thread::ExitSafepoint_entry_point_offset());
 }
 
+// Shorebird RunDartOnCPU, 87 instructions / 348 bytes -- the mirror of the
+// CPU->Sim body, leaving the simulator to run real Dart. 80 of 87 words are
+// identical to theirs; the seven that are not all encode a Thread offset.
+//
+// The product-vs-release differing set is {25,30,31,66,71,72}, a subset of the
+// seven, so the derived set is that plus index 43, which is isolate_ -- stable
+// across our own builds but still shifted against theirs.
+ISOLATE_UNIT_TEST_CASE(StubCode_ShorebirdRunDartOnCPUMatchesTheirBytes) {
+  const Code& stub = StubCode::RunDartOnCPU();
+  EXPECT_EQ(static_cast<intptr_t>(348), static_cast<intptr_t>(stub.Size()));
+  const uint32_t* w = reinterpret_cast<const uint32_t*>(stub.EntryPoint());
+
+  static const uint32_t kExpected[87] = {
+      0xa9bf7bfdu,  // [0]
+      0x910003fdu,  // [1]
+      0xadbf3feeu,  // [2]
+      0xadbf37ecu,  // [3]
+      0xadbf2feau,  // [4]
+      0xadbf27e8u,  // [5]
+      0xa9bf73fbu,  // [6]
+      0xa9bf6bf9u,  // [7]
+      0xa9bf63f7u,  // [8]
+      0xa9bf5bf5u,  // [9]
+      0xa9bf53f3u,  // [10]
+      0x910003ebu,  // [11]
+      0xf9403c2fu,  // [12]
+      0xa949d033u,  // [13]
+      0xa94ad835u,  // [14]
+      0xa94be037u,  // [15]
+      0xa94ce839u,  // [16]
+      0xa94df03bu,  // [17]
+      0xa94ef83du,  // [18]
+      0xf9407c30u,  // [19]
+      0x9100021fu,  // [20]
+      0xad4c2428u,  // [21]
+      0xad4d2c2au,  // [22]
+      0xad4e342cu,  // [23]
+      0xad4f3c2eu,  // [24]
+      0u,  // [25]  derived
+      0xf100021fu,  // [26]
+      0x54000040u,  // [27]
+      0xd4200000u,  // [28]
+      0xd2400210u,  // [29]
+      0u,  // [30]  derived
+      0u,  // [31]  derived
+      0xad480420u,  // [32]
+      0xad490c22u,  // [33]
+      0xad4a1424u,  // [34]
+      0xad4b1c26u,  // [35]
+      0xa9442428u,  // [36]
+      0xa9431c26u,  // [37]
+      0xa9421424u,  // [38]
+      0xa9410c22u,  // [39]
+      0xaa0003f0u,  // [40]
+      0xa9400420u,  // [41]
+      0xd63f0200u,  // [42]
+      0u,  // [43]  derived
+      0xf940114au,  // [44]
+      0xa9000540u,  // [45]
+      0xa9010d42u,  // [46]
+      0xa9021544u,  // [47]
+      0xa9031d46u,  // [48]
+      0xad080540u,  // [49]
+      0xad090d42u,  // [50]
+      0xad0a1544u,  // [51]
+      0xad0b1d46u,  // [52]
+      0xf9003d4fu,  // [53]
+      0xa909d153u,  // [54]
+      0xa90ad955u,  // [55]
+      0xa90be157u,  // [56]
+      0xa90ce959u,  // [57]
+      0xa90df15bu,  // [58]
+      0xa90ef95du,  // [59]
+      0x910003f0u,  // [60]
+      0xf9007d50u,  // [61]
+      0xad0c2548u,  // [62]
+      0xad0d2d4au,  // [63]
+      0xad0e354cu,  // [64]
+      0xad0f3d4eu,  // [65]
+      0u,  // [66]  derived
+      0xf100061fu,  // [67]
+      0x54000040u,  // [68]
+      0xd4200000u,  // [69]
+      0xd2400210u,  // [70]
+      0u,  // [71]  derived
+      0u,  // [72]  derived
+      0x9100021fu,  // [73]
+      0x910343fdu,  // [74]
+      0xa8c153f3u,  // [75]
+      0xa8c15bf5u,  // [76]
+      0xa8c163f7u,  // [77]
+      0xa8c16bf9u,  // [78]
+      0xa8c173fbu,  // [79]
+      0xacc127e8u,  // [80]
+      0xacc12feau,  // [81]
+      0xacc137ecu,  // [82]
+      0xacc13feeu,  // [83]
+      0x910003bfu,  // [84]
+      0xa8c17bfdu,  // [85]
+      0xd65f03c0u,  // [86]
+  };
+
+  auto ldst_thr = [](uint32_t base, intptr_t off, uint32_t rt) {
+    return base | (static_cast<uint32_t>(off / 8) << 10) |
+           (static_cast<uint32_t>(THR) << 5) | rt;
+  };
+  constexpr uint32_t kLdr = 0xf9400000u;
+  constexpr uint32_t kStr = 0xf9000000u;
+  const intptr_t on_cpu = Thread::dart_state_is_on_cpu_offset();
+  const intptr_t csp = Thread::simulator_csp_offset();
+  EXPECT_EQ(ldst_thr(kLdr, on_cpu, 16), w[25]);
+  EXPECT_EQ(ldst_thr(kStr, on_cpu, 16), w[30]);
+  EXPECT_EQ(ldst_thr(kStr, csp, 11), w[31]);
+  EXPECT_EQ(ldst_thr(kLdr, compiler::target::Thread::isolate_offset(), 10),
+            w[43]);
+  EXPECT_EQ(ldst_thr(kLdr, on_cpu, 16), w[66]);
+  EXPECT_EQ(ldst_thr(kStr, on_cpu, 16), w[71]);
+  EXPECT_EQ(ldst_thr(kLdr, csp, 16), w[72]);
+
+  for (intptr_t i = 0; i < 87; i++) {
+    if (kExpected[i] == 0u) continue;
+    EXPECT_EQ(kExpected[i], w[i]);
+  }
+}
+
 // The Sim->CPU config must report the real stub, not the empty range that stood in while
 // no stub existed. With a real range, EnsureStubPage maps a page and AllocateMetadata can
 // hand out a pad. This is also what puts a live reference from wrapper.cc into StubCode,

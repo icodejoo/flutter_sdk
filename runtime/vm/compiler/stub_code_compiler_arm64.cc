@@ -1317,6 +1317,134 @@ void StubCodeCompiler::GenerateSimulatorExitSafepointStub() {
       assembler, dart::Thread::ExitSafepoint_entry_point_offset());
 }
 
+// Shorebird. The mirror of the CPU->Sim body: leave the simulator and run real
+// Dart on the CPU. 87 instructions / 348 bytes, transcribed from their emitted
+// stub. On entry x0 is the target and x1 the Simulator*.
+//
+// It saves the simulator's own C-frame state, adopts the Dart register state out
+// of the simulator's register file, flips dart_state_is_on_cpu_ 0 -> 1, parks the
+// simulator's C stack pointer in Thread::simulator_csp_ so the transition stubs
+// can find it, calls, writes the results back into the register file, and undoes
+// all of it.
+void StubCodeCompiler::GenerateRunDartOnCPUStub() {
+  constexpr intptr_t kSimReg = 8;           // registers_[r]  == r * 8
+  constexpr intptr_t kSimVRegBase = 0x100;  // vregisters_[v] == 0x100 + v * 16
+  constexpr intptr_t kSimVReg = 16;
+  constexpr intptr_t kSimCFrameSize = 0xd0;
+
+  static const Register kSaved[][2] = {
+      {R19, R20}, {R21, R22}, {R23, R24}, {R25, R26}, {R27, R28}};
+  constexpr intptr_t kNumSaved = ARRAY_SIZE(kSaved);
+
+  __ stp(R29, R30, Address::Pair(CSP, -16, Address::PairPreIndex));
+  __ mov(R29, CSP);
+  __ set_lr_state(compiler::LRState::Clobbered());
+  for (intptr_t i = 3; i >= 0; i--) {
+    __ fstp(static_cast<VRegister>(8 + 2 * i),
+            static_cast<VRegister>(9 + 2 * i),
+            Address::Pair(CSP, -32, Address::PairPreIndex), kQWord);
+  }
+  for (intptr_t i = kNumSaved - 1; i >= 0; i--) {
+    __ stp(kSaved[i][0], kSaved[i][1],
+           Address::Pair(CSP, -16, Address::PairPreIndex));
+  }
+  // The simulator's C stack pointer, handed to the Thread further down.
+  __ mov(R11, CSP);
+
+  // Adopt the Dart register state the simulator was holding.
+  __ ldr(SPREG, Address(R1, 15 * kSimReg), kEightBytes);
+  __ ldp(R19, R20, Address::Pair(R1, 19 * kSimReg));
+  __ ldp(R21, R22, Address::Pair(R1, 21 * kSimReg));
+  __ ldp(R23, R24, Address::Pair(R1, 23 * kSimReg));
+  __ ldp(R25, R26, Address::Pair(R1, 25 * kSimReg));
+  __ ldp(R27, R28, Address::Pair(R1, 27 * kSimReg));
+  __ ldp(R29, R30, Address::Pair(R1, 29 * kSimReg));
+  __ ldr(TMP, Address(R1, 31 * kSimReg), kEightBytes);
+  __ mov(CSP, TMP);
+  __ fldp(V8, V9, Address::Pair(R1, kSimVRegBase + 8 * kSimVReg), kQWord);
+  __ fldp(V10, V11, Address::Pair(R1, kSimVRegBase + 10 * kSimVReg), kQWord);
+  __ fldp(V12, V13, Address::Pair(R1, kSimVRegBase + 12 * kSimVReg), kQWord);
+  __ fldp(V14, V15, Address::Pair(R1, kSimVRegBase + 14 * kSimVReg), kQWord);
+
+  Label was_on_simulator;
+  __ ldr(TMP, Address(THR, dart::Thread::dart_state_is_on_cpu_offset()),
+         kEightBytes);
+  __ CompareImmediate(TMP, 0);
+  __ b(&was_on_simulator, EQ);
+  __ brk(0);
+  __ Bind(&was_on_simulator);
+  __ eori(TMP, TMP, Immediate(1));
+  __ str(TMP, Address(THR, dart::Thread::dart_state_is_on_cpu_offset()),
+         kEightBytes);
+  __ str(R11, Address(THR, dart::Thread::simulator_csp_offset()), kEightBytes);
+
+  __ fldp(V0, V1, Address::Pair(R1, kSimVRegBase + 0 * kSimVReg), kQWord);
+  __ fldp(V2, V3, Address::Pair(R1, kSimVRegBase + 2 * kSimVReg), kQWord);
+  __ fldp(V4, V5, Address::Pair(R1, kSimVRegBase + 4 * kSimVReg), kQWord);
+  __ fldp(V6, V7, Address::Pair(R1, kSimVRegBase + 6 * kSimVReg), kQWord);
+  __ ldp(R8, R9, Address::Pair(R1, 8 * kSimReg));
+  __ ldp(R6, R7, Address::Pair(R1, 6 * kSimReg));
+  __ ldp(R4, R5, Address::Pair(R1, 4 * kSimReg));
+  __ ldp(R2, R3, Address::Pair(R1, 2 * kSimReg));
+  __ mov(TMP, R0);
+  __ ldp(R0, R1, Address::Pair(R1, 0 * kSimReg));
+  __ blr(TMP);
+
+  // Write everything back through the isolate's simulator pointer; x1 was
+  // consumed as an argument.
+  __ ldr(R10, Address(THR, target::Thread::isolate_offset()), kEightBytes);
+  __ ldr(R10, Address(R10, 0x20), kEightBytes);
+  __ stp(R0, R1, Address::Pair(R10, 0 * kSimReg));
+  __ stp(R2, R3, Address::Pair(R10, 2 * kSimReg));
+  __ stp(R4, R5, Address::Pair(R10, 4 * kSimReg));
+  __ stp(R6, R7, Address::Pair(R10, 6 * kSimReg));
+  __ fstp(V0, V1, Address::Pair(R10, kSimVRegBase + 0 * kSimVReg), kQWord);
+  __ fstp(V2, V3, Address::Pair(R10, kSimVRegBase + 2 * kSimVReg), kQWord);
+  __ fstp(V4, V5, Address::Pair(R10, kSimVRegBase + 4 * kSimVReg), kQWord);
+  __ fstp(V6, V7, Address::Pair(R10, kSimVRegBase + 6 * kSimVReg), kQWord);
+  __ str(SPREG, Address(R10, 15 * kSimReg), kEightBytes);
+  __ stp(R19, R20, Address::Pair(R10, 19 * kSimReg));
+  __ stp(R21, R22, Address::Pair(R10, 21 * kSimReg));
+  __ stp(R23, R24, Address::Pair(R10, 23 * kSimReg));
+  __ stp(R25, R26, Address::Pair(R10, 25 * kSimReg));
+  __ stp(R27, R28, Address::Pair(R10, 27 * kSimReg));
+  __ stp(R29, R30, Address::Pair(R10, 29 * kSimReg));
+  __ mov(TMP, CSP);
+  __ str(TMP, Address(R10, 31 * kSimReg), kEightBytes);
+  __ fstp(V8, V9, Address::Pair(R10, kSimVRegBase + 8 * kSimVReg), kQWord);
+  __ fstp(V10, V11, Address::Pair(R10, kSimVRegBase + 10 * kSimVReg), kQWord);
+  __ fstp(V12, V13, Address::Pair(R10, kSimVRegBase + 12 * kSimVReg), kQWord);
+  __ fstp(V14, V15, Address::Pair(R10, kSimVRegBase + 14 * kSimVReg), kQWord);
+
+  Label was_on_cpu;
+  __ ldr(TMP, Address(THR, dart::Thread::dart_state_is_on_cpu_offset()),
+         kEightBytes);
+  __ CompareImmediate(TMP, 1);
+  __ b(&was_on_cpu, EQ);
+  __ brk(0);
+  __ Bind(&was_on_cpu);
+  __ eori(TMP, TMP, Immediate(1));
+  __ str(TMP, Address(THR, dart::Thread::dart_state_is_on_cpu_offset()),
+         kEightBytes);
+
+  __ ldr(TMP, Address(THR, dart::Thread::simulator_csp_offset()), kEightBytes);
+  __ mov(CSP, TMP);
+  __ AddImmediate(FP, CSP, kSimCFrameSize);
+  for (intptr_t i = 0; i < kNumSaved; i++) {
+    __ ldp(kSaved[i][0], kSaved[i][1],
+           Address::Pair(CSP, 16, Address::PairPostIndex));
+  }
+  for (intptr_t i = 0; i < 4; i++) {
+    __ fldp(static_cast<VRegister>(8 + 2 * i),
+            static_cast<VRegister>(9 + 2 * i),
+            Address::Pair(CSP, 32, Address::PairPostIndex), kQWord);
+  }
+  __ mov(CSP, R29);
+  __ ldp(R29, R30, Address::Pair(CSP, 16, Address::PairPostIndex));
+  __ set_lr_state(compiler::LRState::OnEntry());
+  __ ret();
+}
+
 void StubCodeCompiler::GenerateDispatchTableNullErrorStub() {
   __ EnterStubFrame();
   __ SmiTag(DispatchTableNullErrorABI::kClassIdReg);
