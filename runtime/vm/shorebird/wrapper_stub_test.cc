@@ -473,6 +473,110 @@ ISOLATE_UNIT_TEST_CASE(StubCode_ShorebirdSimulatorCallToRuntimeMatchesTheirBytes
   }
 }
 
+// Shorebird ResumeOnSimulator, 66 instructions / 264 bytes. All but six are the
+// shared GenerateEnterSimulator sequence, so this also guards the refactor that
+// TransitionDartToSimulatorIfNeeded now shares: if the helper drifts, both
+// tests fail. Ten words encode a Thread offset and are re-derived.
+ISOLATE_UNIT_TEST_CASE(StubCode_ShorebirdResumeOnSimulatorMatchesTheirBytes) {
+  const Code& stub = StubCode::ResumeOnSimulator();
+  EXPECT_EQ(static_cast<intptr_t>(264), static_cast<intptr_t>(stub.Size()));
+  const uint32_t* w = reinterpret_cast<const uint32_t*>(stub.EntryPoint());
+
+  static const uint32_t kExpected[66] = {
+      0u,  // [0]  derived
+      0u,  // [1]  derived
+      0u,  // [2]  derived
+      0xb4000051u,  // [3]
+      0xd61f0160u,  // [4]
+      0u,  // [5]  derived
+      0xf940114au,  // [6]
+      0xf901894bu,  // [7]
+      0xf9003d4fu,  // [8]
+      0xa909d153u,  // [9]
+      0xa90ad955u,  // [10]
+      0xa90be157u,  // [11]
+      0xa90ce959u,  // [12]
+      0xa90df15bu,  // [13]
+      0xa90ef95du,  // [14]
+      0x910003f0u,  // [15]
+      0xf9007d50u,  // [16]
+      0xad0c2548u,  // [17]
+      0xad0d2d4au,  // [18]
+      0xad0e354cu,  // [19]
+      0xad0f3d4eu,  // [20]
+      0u,  // [21]  derived
+      0xf100061fu,  // [22]
+      0x54000040u,  // [23]
+      0xd4200000u,  // [24]
+      0xd2400210u,  // [25]
+      0u,  // [26]  derived
+      0u,  // [27]  derived
+      0x9100021fu,  // [28]
+      0x910343fdu,  // [29]
+      0xa9000540u,  // [30]
+      0xa9010d42u,  // [31]
+      0xa9021544u,  // [32]
+      0xa9031d46u,  // [33]
+      0xa9042548u,  // [34]
+      0xad080540u,  // [35]
+      0xad090d42u,  // [36]
+      0xad0a1544u,  // [37]
+      0xad0b1d46u,  // [38]
+      0xaa0a03e0u,  // [39]
+      0xd2800021u,  // [40]
+      0u,  // [41]  derived
+      0xd63f0200u,  // [42]
+      0xaa0003eau,  // [43]
+      0xf9403d4fu,  // [44]
+      0xa949d153u,  // [45]
+      0xa94ad955u,  // [46]
+      0xa94be157u,  // [47]
+      0xa94ce959u,  // [48]
+      0xa94df15bu,  // [49]
+      0xa94ef95du,  // [50]
+      0xf9407d50u,  // [51]
+      0x9100021fu,  // [52]
+      0xad4c2548u,  // [53]
+      0xad4d2d4au,  // [54]
+      0xad4e354cu,  // [55]
+      0xad4f3d4eu,  // [56]
+      0u,  // [57]  derived
+      0xf100021fu,  // [58]
+      0x54000040u,  // [59]
+      0xd4200000u,  // [60]
+      0xd2400210u,  // [61]
+      0u,  // [62]  derived
+      0x3dc04140u,  // [63]
+      0xa9400540u,  // [64]
+      0xd65f03c0u,  // [65]
+  };
+
+  auto ldst_thr = [](uint32_t base, intptr_t off, uint32_t rt) {
+    return base | (static_cast<uint32_t>(off / 8) << 10) |
+           (static_cast<uint32_t>(THR) << 5) | rt;
+  };
+  constexpr uint32_t kLdr = 0xf9400000u;
+  constexpr uint32_t kStr = 0xf9000000u;
+  EXPECT_EQ(ldst_thr(kLdr, Thread::is_simulating_offset(), 17), w[0]);
+  EXPECT_EQ(ldst_thr(kLdr, Thread::simulator_async_resume_pc_offset(), 11),
+            w[1]);
+  EXPECT_EQ(ldst_thr(kStr, Thread::simulator_async_resume_pc_offset(), 31),
+            w[2]);
+  EXPECT_EQ(ldst_thr(kLdr, compiler::target::Thread::isolate_offset(), 10),
+            w[5]);
+  EXPECT_EQ(ldst_thr(kLdr, Thread::dart_state_is_on_cpu_offset(), 16), w[21]);
+  EXPECT_EQ(ldst_thr(kStr, Thread::dart_state_is_on_cpu_offset(), 16), w[26]);
+  EXPECT_EQ(ldst_thr(kLdr, Thread::simulator_csp_offset(), 16), w[27]);
+  EXPECT_EQ(ldst_thr(kLdr, Thread::simulator_execute_offset(), 16), w[41]);
+  EXPECT_EQ(ldst_thr(kLdr, Thread::dart_state_is_on_cpu_offset(), 16), w[57]);
+  EXPECT_EQ(ldst_thr(kStr, Thread::dart_state_is_on_cpu_offset(), 16), w[62]);
+
+  for (intptr_t i = 0; i < 66; i++) {
+    if (kExpected[i] == 0u) continue;
+    EXPECT_EQ(kExpected[i], w[i]);
+  }
+}
+
 // The Sim->CPU config must report the real stub, not the empty range that stood in while
 // no stub existed. With a real range, EnsureStubPage maps a page and AllocateMetadata can
 // hand out a pad. This is also what puts a live reference from wrapper.cc into StubCode,
