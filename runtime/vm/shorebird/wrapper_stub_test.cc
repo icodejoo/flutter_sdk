@@ -322,6 +322,84 @@ ISOLATE_UNIT_TEST_CASE(StubCode_ShorebirdCallSimFromFfiMatchesTheirBytes) {
   }
 }
 
+// The three SimulatorCall*Native stubs: 34 instructions each, identical apart
+// from the hypercall immediate, so one checker serves all three. 27 words are
+// position independent; seven encode a Thread offset and are re-derived, and
+// the brk carries the per-stub code.
+static void CheckSimulatorCallNativeStub(const Code& stub, int32_t hypercall) {
+  EXPECT_EQ(static_cast<intptr_t>(136), static_cast<intptr_t>(stub.Size()));
+  const uint32_t* w = reinterpret_cast<const uint32_t*>(stub.EntryPoint());
+
+  static const uint32_t kExpected[34] = {
+      0xa9bf79fdu,  // [0]
+      0xaa0f03fdu,  // [1]
+      0u,  // [2]  derived
+      0xd2800046u,  // [3]
+      0u,  // [4]  derived
+      0u,  // [5]  derived
+      0xd10081efu,  // [6]
+      0x927cedefu,  // [7]
+      0xaa1a03e0u,  // [8]
+      0x910043a3u,  // [9]
+      0xf90001e0u,  // [10]
+      0xf90005e1u,  // [11]
+      0xf90009e2u,  // [12]
+      0xf9000de3u,  // [13]
+      0xaa0f03e0u,  // [14]
+      0x910003f9u,  // [15]
+      0x910001ffu,  // [16]
+      0xaa0503e1u,  // [17]
+      0u,  // [18]  brk, per stub
+      0x910003efu,  // [19]
+      0x9100033fu,  // [20]
+      0xf9402b5cu,  // [21]
+      0xd3607f9cu,  // [22]
+      0xf9404356u,  // [23]
+      0xd2800102u,  // [24]
+      0u,  // [25]  derived
+      0u,  // [26]  derived
+      0u,  // [27]  derived
+      0u,  // [28]  derived
+      0xd100077bu,  // [29]
+      0xf9403755u,  // [30]
+      0xaa1d03efu,  // [31]
+      0xa8c179fdu,  // [32]
+      0xd65f03c0u,  // [33]
+  };
+
+  auto st_thr = [](uint32_t base, intptr_t off, uint32_t rt) {
+    return base | (static_cast<uint32_t>(off / 8) << 10) |
+           (static_cast<uint32_t>(THR) << 5) | rt;
+  };
+  constexpr uint32_t kLdr = 0xf9400000u;
+  constexpr uint32_t kStr = 0xf9000000u;
+  using T = compiler::target::Thread;
+  EXPECT_EQ(st_thr(kStr, T::top_exit_frame_info_offset(), 29), w[2]);
+  EXPECT_EQ(st_thr(kStr, T::exit_through_ffi_offset(), 6), w[4]);
+  EXPECT_EQ(st_thr(kStr, T::vm_tag_offset(), 5), w[5]);
+  EXPECT_EQ(st_thr(kStr, T::vm_tag_offset(), 2), w[25]);
+  EXPECT_EQ(st_thr(kStr, T::exit_through_ffi_offset(), 31), w[26]);
+  EXPECT_EQ(st_thr(kStr, T::top_exit_frame_info_offset(), 31), w[27]);
+  EXPECT_EQ(st_thr(kLdr, T::global_object_pool_offset(), 27), w[28]);
+
+  // brk #imm: 0xd4200000 | imm16 << 5.
+  EXPECT_EQ(0xd4200000u | (static_cast<uint32_t>(hypercall) << 5), w[18]);
+
+  for (intptr_t i = 0; i < 34; i++) {
+    if (kExpected[i] == 0u) continue;
+    EXPECT_EQ(kExpected[i], w[i]);
+  }
+}
+
+ISOLATE_UNIT_TEST_CASE(StubCode_ShorebirdSimulatorCallNativeStubsMatchTheirBytes) {
+  CheckSimulatorCallNativeStub(StubCode::SimulatorCallBootstrapNative(),
+                               Instr::kCallBootstrapNativeOnCPUCode);
+  CheckSimulatorCallNativeStub(StubCode::SimulatorCallAutoScopeNative(),
+                               Instr::kCallAutoScopeNativeOnCPUCode);
+  CheckSimulatorCallNativeStub(StubCode::SimulatorCallNoScopeNative(),
+                               Instr::kCallNoScopeNativeOnCPUCode);
+}
+
 // The Sim->CPU config must report the real stub, not the empty range that stood in while
 // no stub existed. With a real range, EnsureStubPage maps a page and AllocateMetadata can
 // hand out a pad. This is also what puts a live reference from wrapper.cc into StubCode,

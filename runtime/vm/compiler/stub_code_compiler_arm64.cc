@@ -936,6 +936,82 @@ void StubCodeCompiler::GenerateCallSimulatorFromFfiTrampolineStub() {
   __ ret();
 }
 
+// Shorebird. The three SimulatorCall*Native stubs are the same 34 instructions
+// with a different hypercall immediate, so they share a generator. Transcribed
+// from their emitted stubs (136 bytes each); every Thread displacement in them
+// resolves to an upstream field, so this uses the ordinary accessors.
+//
+// Shape: build an exit frame, park vm_tag/exit_through_ffi/top_exit_frame_info,
+// lay the four native-call arguments out on a 16-aligned stack, swap CSP to it,
+// trap into the simulator, then restore CSP and the Dart global registers
+// (HEAP_BITS, NULL_REG, PP, DISPATCH_TABLE_REG) the C side is allowed to clobber.
+//
+// The immediates line up with the constants already in constants_arm64.h --
+// SimulatorCallBootstrapNative uses kCallBootstrapNativeOnCPUCode and so on --
+// which is independent confirmation of names WRAPPER_STUBS.md had recorded as
+// ours rather than observed.
+static void GenerateSimulatorCallNativeStub(Assembler* assembler,
+                                            int32_t hypercall) {
+  __ stp(FP, R30, Address::Pair(SPREG, -16, Address::PairPreIndex));
+  __ mov(FP, SPREG);
+  __ str(FP, Address(THR, target::Thread::top_exit_frame_info_offset()),
+         kEightBytes);
+  __ LoadImmediate(R6, target::Thread::exit_through_runtime_call());
+  __ str(R6, Address(THR, target::Thread::exit_through_ffi_offset()),
+         kEightBytes);
+  __ str(R5, Address(THR, target::Thread::vm_tag_offset()), kEightBytes);
+
+  __ sub(SPREG, SPREG, Operand(0x20));
+  __ andi(SPREG, SPREG, Immediate(~static_cast<int64_t>(15)));
+  __ mov(R0, THR);
+  __ AddImmediate(R3, FP, 16);
+  __ str(R0, Address(SPREG, 0), kEightBytes);
+  __ str(R1, Address(SPREG, 8), kEightBytes);
+  __ str(R2, Address(SPREG, 16), kEightBytes);
+  __ str(R3, Address(SPREG, 24), kEightBytes);
+  __ mov(R0, SPREG);
+  __ mov(R25, CSP);
+  __ mov(CSP, SPREG);
+  __ mov(R1, R5);
+  __ brk(hypercall);
+  __ mov(SPREG, CSP);
+  __ mov(CSP, R25);
+
+  __ ldr(HEAP_BITS, Address(THR, target::Thread::write_barrier_mask_offset()),
+         kEightBytes);
+  __ LslImmediate(HEAP_BITS, HEAP_BITS, 32);
+  __ ldr(NULL_REG, Address(THR, target::Thread::object_null_offset()),
+         kEightBytes);
+  __ LoadImmediate(R2, VMTag::kDartTagId);
+  __ str(R2, Address(THR, target::Thread::vm_tag_offset()), kEightBytes);
+  __ str(ZR, Address(THR, target::Thread::exit_through_ffi_offset()),
+         kEightBytes);
+  __ str(ZR, Address(THR, target::Thread::top_exit_frame_info_offset()),
+         kEightBytes);
+  __ ldr(PP, Address(THR, target::Thread::global_object_pool_offset()),
+         kEightBytes);
+  __ sub(PP, PP, Operand(kHeapObjectTag));
+  __ ldr(DISPATCH_TABLE_REG,
+         Address(THR, target::Thread::dispatch_table_array_offset()),
+         kEightBytes);
+
+  __ mov(SPREG, FP);
+  __ ldp(FP, R30, Address::Pair(SPREG, 16, Address::PairPostIndex));
+  __ ret();
+}
+
+void StubCodeCompiler::GenerateSimulatorCallBootstrapNativeStub() {
+  GenerateSimulatorCallNativeStub(assembler, Instr::kCallBootstrapNativeOnCPUCode);
+}
+
+void StubCodeCompiler::GenerateSimulatorCallAutoScopeNativeStub() {
+  GenerateSimulatorCallNativeStub(assembler, Instr::kCallAutoScopeNativeOnCPUCode);
+}
+
+void StubCodeCompiler::GenerateSimulatorCallNoScopeNativeStub() {
+  GenerateSimulatorCallNativeStub(assembler, Instr::kCallNoScopeNativeOnCPUCode);
+}
+
 void StubCodeCompiler::GenerateDispatchTableNullErrorStub() {
   __ EnterStubFrame();
   __ SmiTag(DispatchTableNullErrorABI::kClassIdReg);
