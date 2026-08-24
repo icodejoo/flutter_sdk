@@ -8,6 +8,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <utility>
 
 #include "platform/utils.h"
@@ -484,8 +485,11 @@ void PrintDDFunctionIdentityIfRequested(Thread* thread,
   auto& function = Function::Handle(zone);
   auto& cls = Class::Handle(zone);
 
-  std::vector<DDFunctionIdentityRow> rows;
-  rows.reserve(codes.length());
+  // Rows are parked in an unordered_map keyed by the code index and written out
+  // in that map's iteration order, which is what puts the file in their order
+  // rather than in index order. Do NOT reserve(): the bucket-count history is
+  // the order. See the note on DDFunctionIdentity for the evidence.
+  std::unordered_map<intptr_t, FunctionKey> by_index;
 
   for (intptr_t i = 0; i < codes.length(); i++) {
     code = codes[i];
@@ -498,11 +502,17 @@ void PrintDDFunctionIdentityIfRequested(Thread* thread,
     owner = code.owner();
     if (code.IsAllocationStubCode()) {
       cls ^= owner.ptr();
-      rows.push_back({i, FunctionKey::ForAllocStub(cls)});
+      by_index.emplace(i, FunctionKey::ForAllocStub(cls));
     } else if (owner.IsFunction()) {
       function ^= owner.ptr();
-      rows.push_back({i, FunctionKey::FromFunction(function)});
+      by_index.emplace(i, FunctionKey::FromFunction(function));
     }
+  }
+
+  std::vector<DDFunctionIdentityRow> rows;
+  rows.reserve(by_index.size());
+  for (const auto& entry : by_index) {
+    rows.push_back({entry.first, entry.second});
   }
 
   DDFunctionIdentity info(std::move(rows));

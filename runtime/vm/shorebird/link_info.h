@@ -167,11 +167,22 @@ struct DDFunctionIdentityRow {
 //   Code::IsStubCode()            -> no row  ([unknown stub])         (4)
 //   otherwise (owner is Function) -> row, kind = Function::kind()     (1179)
 //
-// KNOWN GAP: the emission ORDER is not reproduced. Theirs is a descending run of
-// 1187 rows (index 1379 -> 29) followed by 79 rows scattered over ~52 short
-// runs; the mechanism behind that is unexplained. We emit in ascending index
-// order, so the file is NOT byte-identical to theirs. The row SET is what is
-// verified. Do not read a passing set comparison as byte-level agreement.
+// The emission ORDER is not index order: it is the iteration order of a
+// libc++ std::unordered_map<intptr_t, ...> that the rows were inserted into
+// with ascending index. Two properties of that container produce the shape:
+// inserting into an empty bucket pushes the node onto the front of the single
+// intrusive list (so untouched keys come out descending), and __do_rehash
+// leaves the list alone except for nodes whose new bucket is already occupied
+// (so colliding keys stay clustered). The bucket count walks 2, 5, 11, 23, 47,
+// 97, 197, 397, 797, 1597 -- smallest prime >= 2x the previous -- and every
+// short run in their tail is a collision that happened at one of those widths:
+// keys 47..48 collided when the width was 47, 97..103 when it was 97, and so
+// on down to 797..825.
+//
+// So the collection here parks rows in an unordered_map rather than a vector,
+// and the file is byte-identical to theirs on all six fixtures. Two rules
+// follow: insert in ascending index order, and never reserve() -- a different
+// bucket-count history is a different file.
 class DDFunctionIdentity {
  public:
   explicit DDFunctionIdentity(std::vector<DDFunctionIdentityRow> rows)
