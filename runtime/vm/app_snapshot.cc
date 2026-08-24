@@ -27,6 +27,7 @@
 #include "vm/object_store.h"
 #include "vm/program_visitor.h"
 #include "vm/raw_object_fields.h"
+#include "vm/shorebird/link_info.h"
 #include "vm/stub_code.h"
 #include "vm/symbols.h"
 #include "vm/timeline.h"
@@ -8577,6 +8578,11 @@ void Serializer::PrepareInstructions(
         code_objects.Add(in->At(i)->ptr());
       }
     }
+
+    // Shorebird: --print_dd_function_identity_to. code_objects is final here
+    // and its positions are the index space their dump keys off; the walk runs
+    // before relocation so it cannot observe rewritten code.
+    PrintDDFunctionIdentityIfRequested(Thread::Current(), code_objects);
 
     GrowableArray<ImageWriterCommand> writer_commands;
     RelocateCodeObjects(&code_objects, &writer_commands);

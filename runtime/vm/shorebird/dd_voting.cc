@@ -9,6 +9,7 @@
 
 #include "platform/assert.h"
 #include "vm/datastream.h"
+#include "vm/object.h"
 #include "vm/os.h"
 
 namespace dart {
@@ -57,6 +58,37 @@ void FunctionKey::WriteToStream(BaseWriteStream* stream) const {
   // From FunctionKey::FromFunction disassembly: base-31 Horner evaluation.
   return num_fixed * 29791u + num_optional_positional * 961u +
          num_optional_named * 31u + num_type_params;
+}
+
+/*static*/ FunctionKey FunctionKey::FromFunction(const Function& function) {
+  const Class& owner = Class::Handle(function.Owner());
+  const Library& library =
+      owner.IsNull() ? Library::Handle() : Library::Handle(owner.library());
+
+  FunctionKey key;
+  key.library_kernel_offset =
+      library.IsNull() ? 0 : library.kernel_library_index();
+  key.owner_class_kernel_offset = owner.IsNull() ? 0 : owner.kernel_offset();
+  key.kernel_offset = function.kernel_offset();
+  key.kind = static_cast<uint8_t>(function.kind());
+  key.signature_hash = ComputeSignatureHash(
+      function.num_fixed_parameters(),
+      function.NumOptionalPositionalParameters(),
+      function.NumOptionalNamedParameters(), function.NumTypeParameters());
+  return key;
+}
+
+/*static*/ FunctionKey FunctionKey::ForAllocStub(const Class& cls) {
+  const Library& library = Library::Handle(cls.library());
+
+  FunctionKey key;
+  key.library_kernel_offset =
+      library.IsNull() ? 0 : library.kernel_library_index();
+  key.owner_class_kernel_offset = cls.kernel_offset();
+  key.kernel_offset = 0;
+  key.kind = kAllocStubKind;
+  key.signature_hash = 0;
+  return key;
 }
 
 size_t FunctionKeyHash::operator()(const FunctionKey& k) const {

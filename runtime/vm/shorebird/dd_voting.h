@@ -14,6 +14,9 @@
 
 namespace dart {
 
+class Class;
+class Function;
+
 // FunctionKey: 32-byte identity for a Dart function or allocation stub.
 //
 // Source: DWARF from Flutter.framework.dSYM — field names, offsets, and sizes
@@ -62,6 +65,20 @@ struct FunctionKey {
                                        uint32_t num_optional_positional,
                                        uint32_t num_optional_named,
                                        uint32_t num_type_params);
+
+  // Builds the key for a Dart function.
+  //
+  // library_kernel_offset carries the *library index*, not a byte offset: in
+  // their base.ddid it takes only 15 small dense values (0, 1, 7, 9, 12, 20,
+  // ...) over 1266 rows, with dart:core == 20 and dart:async == 1. A byte
+  // offset into the kernel binary cannot look like that. The field name is
+  // theirs (DWARF); the value is Library::kernel_library_index().
+  static FunctionKey FromFunction(const Function& function);
+
+  // Builds the key for a class allocation stub. Measured over all 87 alloc-stub
+  // rows of their base.ddid: kernel_offset and signature_hash are zero in every
+  // one, and owner_class_kernel_offset is distinct per class (87/87).
+  static FunctionKey ForAllocStub(const Class& cls);
 };
 
 // Hash functor so FunctionKey can be used as an unordered_map key.
