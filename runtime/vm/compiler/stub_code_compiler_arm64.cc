@@ -1249,6 +1249,74 @@ void StubCodeCompiler::GenerateCallClangCodeWithSimulatorArgsStub() {
   __ ret();
 }
 
+// Shorebird. The simulator's safepoint transitions: spill the entire register
+// file onto the Dart stack, 16-align, trap into the runtime through the cached
+// leaf entry point, then restore everything.
+//
+// 73 instructions / 292 bytes each, transcribed from their emitted stubs. The
+// two differ in exactly one instruction -- which leaf entry point is loaded --
+// so they share a generator.
+//
+// The X pairs skip x15 and x18: x15 is SPREG, which is the stack being pushed
+// to, and x18 is reserved by the platform ABI. That is why the pairs run
+// (x14,x16) and (x17,x19) rather than in sequence.
+static void GenerateSimulatorSafepointStub(Assembler* assembler,
+                                           intptr_t entry_point_offset) {
+  // Pushed high-to-low, popped low-to-high.
+  static const Register kXPairs[][2] = {
+      {R0, R1},   {R2, R3},   {R4, R5},   {R6, R7},   {R8, R9},
+      {R10, R11}, {R12, R13}, {R14, R16}, {R17, R19}, {R20, R21},
+      {R22, R23}, {R24, R25}, {R26, R27}, {R28, R30}};
+  constexpr intptr_t kNumXPairs = ARRAY_SIZE(kXPairs);
+  constexpr intptr_t kNumVPairs = 16;
+
+  __ stp(R29, R30, Address::Pair(SPREG, -16, Address::PairPreIndex));
+  __ mov(R29, SPREG);
+
+  for (intptr_t i = kNumVPairs - 1; i >= 0; i--) {
+    __ fstp(static_cast<VRegister>(2 * i), static_cast<VRegister>(2 * i + 1),
+            Address::Pair(SPREG, -32, Address::PairPreIndex), kQWord);
+  }
+  for (intptr_t i = kNumXPairs - 1; i >= 0; i--) {
+    __ stp(kXPairs[i][0], kXPairs[i][1],
+           Address::Pair(SPREG, -16, Address::PairPreIndex));
+  }
+
+  // Keep the unaligned Dart SP in a callee-saved register while the C stack
+  // pointer takes its aligned value.
+  __ mov(R19, CSP);
+  __ mov(R20, SPREG);
+  __ andi(SPREG, SPREG, Immediate(~static_cast<int64_t>(15)));
+  __ mov(CSP, SPREG);
+  __ ldr(R5, Address(THR, entry_point_offset), kEightBytes);
+  __ brk(Instr::kCallRuntimeOnCPUCode);
+  __ mov(SPREG, R20);
+  __ mov(CSP, R19);
+
+  for (intptr_t i = 0; i < kNumXPairs; i++) {
+    __ ldp(kXPairs[i][0], kXPairs[i][1],
+           Address::Pair(SPREG, 16, Address::PairPostIndex));
+  }
+  for (intptr_t i = 0; i < kNumVPairs; i++) {
+    __ fldp(static_cast<VRegister>(2 * i), static_cast<VRegister>(2 * i + 1),
+            Address::Pair(SPREG, 32, Address::PairPostIndex), kQWord);
+  }
+
+  __ mov(SPREG, R29);
+  __ ldp(R29, R30, Address::Pair(SPREG, 16, Address::PairPostIndex));
+  __ ret();
+}
+
+void StubCodeCompiler::GenerateSimulatorEnterSafepointStub() {
+  GenerateSimulatorSafepointStub(
+      assembler, dart::Thread::EnterSafepoint_entry_point_offset());
+}
+
+void StubCodeCompiler::GenerateSimulatorExitSafepointStub() {
+  GenerateSimulatorSafepointStub(
+      assembler, dart::Thread::ExitSafepoint_entry_point_offset());
+}
+
 void StubCodeCompiler::GenerateDispatchTableNullErrorStub() {
   __ EnterStubFrame();
   __ SmiTag(DispatchTableNullErrorABI::kClassIdReg);
