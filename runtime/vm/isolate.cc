@@ -47,6 +47,7 @@
 #include "vm/simulator.h"
 #include "vm/stack_frame.h"
 #include "vm/stub_code.h"
+#include "vm/shorebird/wrapper.h"
 #include "vm/symbols.h"
 #include "vm/tags.h"
 #include "vm/thread.h"
@@ -398,6 +399,29 @@ IsolateGroup::IsolateGroup(std::shared_ptr<IsolateGroupSource> source,
   if (object_store() != nullptr) {
     object_store()->InitStubs();
   }
+}
+
+// Shorebird. Built on first use rather than in the constructor: each allocator
+// reserves a stub page and an [RX][RW] mapping, and a group that never loads a
+// patch has nothing to wrap.
+shorebird::WrapperAllocator* IsolateGroup::shorebird_cpu_to_sim_wrappers() {
+  MutexLocker ml(&shorebird_wrappers_mutex_);
+  if (shorebird_cpu_to_sim_wrappers_ == nullptr) {
+    shorebird_cpu_to_sim_wrappers_.reset(new shorebird::WrapperAllocator(
+        shorebird::WrapperAllocator::Layout::fromTemplate<
+            shorebird::WrapperLayout<shorebird::CPUToSimConfig>>()));
+  }
+  return shorebird_cpu_to_sim_wrappers_.get();
+}
+
+shorebird::WrapperAllocator* IsolateGroup::shorebird_sim_to_cpu_wrappers() {
+  MutexLocker ml(&shorebird_wrappers_mutex_);
+  if (shorebird_sim_to_cpu_wrappers_ == nullptr) {
+    shorebird_sim_to_cpu_wrappers_.reset(new shorebird::WrapperAllocator(
+        shorebird::WrapperAllocator::Layout::fromTemplate<
+            shorebird::WrapperLayout<shorebird::SimToCPUConfig>>()));
+  }
+  return shorebird_sim_to_cpu_wrappers_.get();
 }
 
 IsolateGroup::~IsolateGroup() {

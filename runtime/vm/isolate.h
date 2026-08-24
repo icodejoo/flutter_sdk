@@ -42,6 +42,10 @@
 namespace dart {
 
 // Forward declarations.
+namespace shorebird {
+class WrapperAllocator;
+}  // namespace shorebird
+
 class ApiState;
 class BackgroundCompiler;
 class Become;
@@ -423,6 +427,18 @@ class IsolateGroup : public IntrusiveDListEntry<IsolateGroup> {
   void set_dispatch_table_snapshot_size(intptr_t size) {
     dispatch_table_snapshot_size_ = size;
   }
+
+  // Shorebird's two wrapper allocators, one per direction. A simulated target
+  // is entered through a CPU->Sim wrapper and a native one through a Sim->CPU
+  // wrapper, so both exist whenever anything is being wrapped -- see
+  // Deserializer::WrapperForRunTarget.
+  //
+  // Theirs are `shorebird::CPUToSimWrapper*` and `shorebird::SimToCPUWrapper*`
+  // at IsolateGroup+0x8d0 and +0x8d8 (engine dSYM, by name). Pointers, and
+  // built here on first use for the same reason: each one reserves address
+  // space, and a group that never loads a patch should not pay for either.
+  shorebird::WrapperAllocator* shorebird_cpu_to_sim_wrappers();
+  shorebird::WrapperAllocator* shorebird_sim_to_cpu_wrappers();
 
   // Shorebird's DD table, live form: entry points indexed by dd_slot, which is
   // what IndirectStaticCallInstr's emitted sequence loads and branches to. Note
@@ -972,6 +988,12 @@ class IsolateGroup : public IntrusiveDListEntry<IsolateGroup> {
   // neighbourhood is what makes the intent legible.
   std::unique_ptr<uword[]> indirect_static_call_table_;
   intptr_t indirect_static_call_table_size_ = 0;
+  // Guards the two allocators below, which are built on first use. The
+  // deserializer is the only caller today and runs single-threaded, so this is
+  // for the second caller rather than the first.
+  Mutex shorebird_wrappers_mutex_;
+  std::unique_ptr<shorebird::WrapperAllocator> shorebird_cpu_to_sim_wrappers_;
+  std::unique_ptr<shorebird::WrapperAllocator> shorebird_sim_to_cpu_wrappers_;
   std::shared_ptr<FieldTable> initial_field_table_;
   std::shared_ptr<FieldTable> sentinel_field_table_;
   std::shared_ptr<FieldTable> shared_initial_field_table_;
