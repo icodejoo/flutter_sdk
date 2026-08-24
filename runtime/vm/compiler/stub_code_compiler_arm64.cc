@@ -793,74 +793,33 @@ static void GenerateShorebirdWrapperPads(
   __ Bind(body);
 }
 
-void StubCodeCompiler::GenerateTransitionDartToSimulatorIfNeededStub() {
-  using dart::shorebird::CPUToSimConfig;
-  using dart::shorebird::WrapperAllocator;
-  using dart::shorebird::WrapperLayout;
-  const WrapperAllocator::Layout layout =
-      WrapperAllocator::Layout::fromTemplate<WrapperLayout<CPUToSimConfig>>();
-
-  Label body;
-  GenerateShorebirdWrapperPads(assembler, layout, &body);
-  const intptr_t body_start = __ CodeSize();
-
-  // 68 instructions, transcribed from their *emitted* stub rather than from
-  // their generator: their gen_snapshot writes every stub into the snapshot it
-  // produces and the ELF keeps the names, so `objdump -d hello.so` prints
-  // `<stub TransitionDartToSimulatorIfNeeded>` in full. See
-  // spikes/shorebird_linkinfo_oracle/WRAPPER_STUBS.md sections 9 and 10, where
-  // every displacement below is resolved to a named field of Thread or
-  // Simulator -- nothing here is a raw number copied out of their binary.
-  //
-  // Their generator reaches these bytes through compiler::RunOnSimulator and
-  // four private Assembler helpers, 5084 bytes of generator in all. We
-  // reproduce the output, not that structure, and `cmp` against a freshly
-  // extracted stub is what judges it.
-  //
-  // The eight instructions that touch Thread cannot be byte-identical: their
-  // Shorebird block sits mid-struct at 0x8d8..0x900 while ours is appended, for
-  // the reason in Thread::is_simulating(). Everything else can be.
-  RELEASE_ASSERT(target::Thread::exit_through_ffi_offset() ==
-                 dart::Thread::exit_through_ffi_offset());
-
-  // Simulator field displacements. This is upstream's layout -- registers_ at
-  // 0, vregisters_ at 0x100, pc_ at 0x310 -- which their Simulator also has per
-  // its DWARF, so these are derived rather than copied. They are pinned only
-  // indirectly: StubCode_ShorebirdCpuToSimBodyMatchesTheirBytes compares the
-  // emitted encodings, so a wrong displacement here fails that test. There is
-  // no static_assert against the real Simulator, because this file is compiled
-  // for the target and cannot include simulator_arm64.h.
+// Everything both simulator-entry stubs share: hand the simulator its PC, spill
+// the CPU state into its register file, flip dart_state_is_on_cpu_, swap onto
+// simulator_csp_, call Simulator::Execute through the Thread, and restore the
+// mirror image. TransitionDartToSimulatorIfNeeded passes source 0 and stores
+// the PC twice; ResumeOnSimulator passes source 1 and stores it once.
+//
+// Displacements are named fields -- see WRAPPER_STUBS.md sections 9 and 10. The
+// Simulator ones are upstream's layout, which theirs shares, so they are
+// derived rather than copied.
+static void GenerateEnterSimulator(Assembler* assembler,
+                                   intptr_t source,
+                                   bool duplicate_pc_store) {
   constexpr intptr_t kSimReg = 8;           // registers_[r]  == r * 8
   constexpr intptr_t kSimVRegBase = 0x100;  // vregisters_[v] == 0x100 + v * 16
   constexpr intptr_t kSimVReg = 16;
   constexpr intptr_t kSimPc = 0x310;        // Simulator::pc_
-  // Their frame pointer lands 0xd0 above the simulator's C stack pointer.
   constexpr intptr_t kSimCFrameSize = 0xd0;
 
-  // The pad left its own address in TMP; the metadata mapping sits one
-  // rx-mapping above it and holds the entry point this wrapper stands for.
-  __ LoadImmediate(TMP2, layout.rx_mapping_size);   // mov x17, #0x8000
-  __ add(TMP, TMP, Operand(TMP2));                  // add x16, x16, x17
-  __ ldr(R11, Address(TMP, 0), kEightBytes);        // ldr x11, [x16]
-
-  // Already simulating -> tail-jump to the target and do nothing else. Running
-  // on the CPU (flag clear) -> fall into the long path. This is the opposite
-  // sense to the Sim->CPU body's cbz under one and the same meaning of the
-  // flag, and that agreement is what makes the polarity trustworthy.
-  Label enter_simulator;
-  __ ldr(TMP2, Address(THR, dart::Thread::is_simulating_offset()),
-         kEightBytes);
-  __ cbz(&enter_simulator, TMP2, kEightBytes);
-  __ br(R11);
-  __ Bind(&enter_simulator);
-
-  // Thread::isolate_ -> the isolate's simulator, then hand it the target as the
-  // PC to resume at. They store it twice, once here and once inside
-  // RunOnSimulator; the redundancy is theirs and is reproduced.
   __ ldr(R10, Address(THR, target::Thread::isolate_offset()), kEightBytes);
   __ ldr(R10, Address(R10, 0x20), kEightBytes);
   __ str(R11, Address(R10, kSimPc), kEightBytes);
-  __ str(R11, Address(R10, kSimPc), kEightBytes);
+  // Their CPU->Sim stub stores the PC twice -- once in the stub generator and
+  // once inside RunOnSimulator. ResumeOnSimulator stores it once. Reproducing
+  // the count matters: a stub short by one instruction is short by four bytes.
+  if (duplicate_pc_store) {
+    __ str(R11, Address(R10, kSimPc), kEightBytes);
+  }
 
   // Spill the callee-saved state into the simulator's register file so
   // simulated code sees what the CPU was holding.
@@ -910,7 +869,7 @@ void StubCodeCompiler::GenerateTransitionDartToSimulatorIfNeededStub() {
   // Simulator::Execute(simulator, source), reached through the Thread so the
   // stub needs no relocation. Source 0 is what their generator passes.
   __ mov(R0, R10);
-  __ LoadImmediate(R1, 0);
+  __ LoadImmediate(R1, source);
   __ ldr(TMP, Address(THR, dart::Thread::simulator_execute_offset()),
          kEightBytes);
   // The assembler tracks whether LR still holds a return address and refuses a
@@ -955,6 +914,59 @@ void StubCodeCompiler::GenerateTransitionDartToSimulatorIfNeededStub() {
   __ ldp(R0, R1, Address::Pair(R10, 0 * kSimReg));
   __ ret();
 
+}
+
+void StubCodeCompiler::GenerateTransitionDartToSimulatorIfNeededStub() {
+  using dart::shorebird::CPUToSimConfig;
+  using dart::shorebird::WrapperAllocator;
+  using dart::shorebird::WrapperLayout;
+  const WrapperAllocator::Layout layout =
+      WrapperAllocator::Layout::fromTemplate<WrapperLayout<CPUToSimConfig>>();
+
+  Label body;
+  GenerateShorebirdWrapperPads(assembler, layout, &body);
+  const intptr_t body_start = __ CodeSize();
+
+  // 68 instructions, transcribed from their *emitted* stub rather than from
+  // their generator: their gen_snapshot writes every stub into the snapshot it
+  // produces and the ELF keeps the names, so `objdump -d hello.so` prints
+  // `<stub TransitionDartToSimulatorIfNeeded>` in full. See
+  // spikes/shorebird_linkinfo_oracle/WRAPPER_STUBS.md sections 9 and 10, where
+  // every displacement below is resolved to a named field of Thread or
+  // Simulator -- nothing here is a raw number copied out of their binary.
+  //
+  // Their generator reaches these bytes through compiler::RunOnSimulator and
+  // four private Assembler helpers, 5084 bytes of generator in all. We
+  // reproduce the output, not that structure, and `cmp` against a freshly
+  // extracted stub is what judges it.
+  //
+  // The eight instructions that touch Thread cannot be byte-identical: their
+  // Shorebird block sits mid-struct at 0x8d8..0x900 while ours is appended, for
+  // the reason in Thread::is_simulating(). Everything else can be.
+  RELEASE_ASSERT(target::Thread::exit_through_ffi_offset() ==
+                 dart::Thread::exit_through_ffi_offset());
+
+  // The pad left its own address in TMP; the metadata mapping sits one
+  // rx-mapping above it and holds the entry point this wrapper stands for.
+  __ LoadImmediate(TMP2, layout.rx_mapping_size);   // mov x17, #0x8000
+  __ add(TMP, TMP, Operand(TMP2));                  // add x16, x16, x17
+  __ ldr(R11, Address(TMP, 0), kEightBytes);        // ldr x11, [x16]
+
+  // Already simulating -> tail-jump to the target and do nothing else. Running
+  // on the CPU (flag clear) -> fall into the long path. This is the opposite
+  // sense to the Sim->CPU body's cbz under one and the same meaning of the
+  // flag, and that agreement is what makes the polarity trustworthy.
+  Label enter_simulator;
+  __ ldr(TMP2, Address(THR, dart::Thread::is_simulating_offset()),
+         kEightBytes);
+  __ cbz(&enter_simulator, TMP2, kEightBytes);
+  __ br(R11);
+  __ Bind(&enter_simulator);
+
+  // Thread::isolate_ -> the isolate's simulator, then hand it the target as the
+  // PC to resume at. They store it twice, once here and once inside
+  // RunOnSimulator; the redundancy is theirs and is reproduced.
+  GenerateEnterSimulator(assembler, /*source=*/0, /*duplicate_pc_store=*/true);
   ASSERT_EQUAL(__ CodeSize() - body_start, layout.shared_body_size);
 }
 
@@ -1212,6 +1224,24 @@ void StubCodeCompiler::GenerateSimulatorCallToRuntimeStub() {
   GenerateSimulatorReturnToDart(assembler);
   __ LoadImmediate(R0, 0);
   __ ret();
+}
+
+// Shorebird. Resume an async continuation inside the simulator: take the parked
+// resume PC, clear it, and if we are not already simulating, enter. 66
+// instructions / 264 bytes, and all but six of them are the shared entry above.
+void StubCodeCompiler::GenerateResumeOnSimulatorStub() {
+  Label enter_simulator;
+  __ ldr(TMP2, Address(THR, dart::Thread::is_simulating_offset()),
+         kEightBytes);
+  __ ldr(R11, Address(THR, dart::Thread::simulator_async_resume_pc_offset()),
+         kEightBytes);
+  __ str(ZR, Address(THR, dart::Thread::simulator_async_resume_pc_offset()),
+         kEightBytes);
+  __ cbz(&enter_simulator, TMP2, kEightBytes);
+  __ br(R11);
+  __ Bind(&enter_simulator);
+
+  GenerateEnterSimulator(assembler, /*source=*/1, /*duplicate_pc_store=*/false);
 }
 
 void StubCodeCompiler::GenerateDispatchTableNullErrorStub() {
