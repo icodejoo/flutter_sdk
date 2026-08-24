@@ -217,6 +217,18 @@ class ObjectPointerVisitor;
   RW(Array, ffi_callback_functions)                                            \
   /* Roots for JIT/AOT snapshots are up until here (see to_snapshot() below)*/ \
   RW(Array, dispatch_table_code_entries)                                       \
+  /* Shorebird: the DD table, an Array of Code indexed by dd_slot, built by  */ \
+  /* Precompiler::FinalizeIndirectStaticCallTable. Placed here rather than   */ \
+  /* appended because this is where theirs sits: their gen_snapshot stores   */ \
+  /* it at object_store + 0x810, and dispatch_table_code_entries_ is at      */ \
+  /* 0x808 on both sides, so this slot reproduces their offset exactly. That */ \
+  /* is possible here and not for Thread only because the five ObjectStore   */ \
+  /* fields CheckOffsets pins all live far earlier in this list, so nothing  */ \
+  /* shifts underneath them.                                                 */ \
+  /* The name is borrowed from Thread::indirect_static_call_table_, which IS */ \
+  /* theirs (engine dSYM, by name). The ObjectStore field's own name is not  */ \
+  /* recoverable from a stripped gen_snapshot, so this spelling is ours.     */ \
+  RW(Array, indirect_static_call_table)                                        \
   RW(GrowableObjectArray, instructions_tables)                                 \
   RW(GrowableObjectArray, tag_table)                                           \
   RW(Array, obfuscation_map)                                                   \

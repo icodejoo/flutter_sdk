@@ -339,6 +339,17 @@ class Precompiler : public ValueObject {
 
   void TraceForRetainedFunctions();
   void FinalizeDispatchTable();
+
+  // Shorebird: builds the DD table -- an Array of Code indexed by dd_slot,
+  // stored in the object store. Theirs has no symbol of its own because it is
+  // inlined into DoCompileAll; the name is from the DDTableBuilder symbols it
+  // leaves behind (Precompiler::FinalizeIndirectStaticCallTable()::
+  // DDTableBuilder::VisitCode).
+  //
+  // Must run before DropFunctions(): its second phase calls AddTypesOf on every
+  // function the table can dispatch to, which is what keeps them alive.
+  void FinalizeIndirectStaticCallTable();
+
   void ReplaceFunctionStaticCallEntries();
   void DropFunctions();
   void DropFields();
