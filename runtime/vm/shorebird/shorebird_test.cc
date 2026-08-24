@@ -1,0 +1,210 @@
+// Copyright (c) 2026, the Dart project authors.  Please see the AUTHORS file
+// for details. All rights reserved. Use of this source code is governed by a
+// BSD-style license that can be found in the LICENSE file.
+
+#include "vm/shorebird/shorebird.h"
+
+#include <cstring>
+#include <utility>
+#include <vector>
+
+#include "vm/unit_test.h"
+
+namespace dart {
+
+// Builds a `.vmcode` header the way tools/linker.py does: a little-endian
+// uint32 count followed by that many (patch, base) uint32 pairs.
+static std::vector<uint8_t> MakeHeader(
+    const std::vector<std::pair<int32_t, int32_t>>& pairs) {
+  std::vector<uint8_t> bytes(4 + 8 * pairs.size());
+  const int32_t count = static_cast<int32_t>(pairs.size());
+  memcpy(bytes.data(), &count, 4);
+  for (size_t i = 0; i < pairs.size(); i++) {
+    memcpy(bytes.data() + 4 + 8 * i, &pairs[i].first, 4);
+    memcpy(bytes.data() + 8 + 8 * i, &pairs[i].second, 4);
+  }
+  return bytes;
+}
+
+VM_UNIT_TEST_CASE(LinkOracle_RunTargetOffsetLayoutMatchesTheirs) {
+  // Their DWARF: RunTargetOffset is 0x10 bytes, offset @0x00, target @0x08,
+  // and RunTarget is a 4-byte enum with cpu == 0 and sim == 1.
+  EXPECT_EQ(static_cast<size_t>(0x10), sizeof(LinkOracle::RunTargetOffset));
+  EXPECT_EQ(static_cast<size_t>(4), sizeof(LinkOracle::RunTarget));
+  EXPECT_EQ(0u, static_cast<uint32_t>(LinkOracle::RunTarget::cpu));
+  EXPECT_EQ(1u, static_cast<uint32_t>(LinkOracle::RunTarget::sim));
+  EXPECT_EQ(static_cast<size_t>(0x00),
+            offsetof(LinkOracle::RunTargetOffset, offset));
+  EXPECT_EQ(static_cast<size_t>(0x08),
+            offsetof(LinkOracle::RunTargetOffset, target));
+}
+
+VM_UNIT_TEST_CASE(LinkOracle_RunTargetOffsetPredicates) {
+  const LinkOracle::RunTargetOffset on_cpu{42, LinkOracle::RunTarget::cpu};
+  const LinkOracle::RunTargetOffset on_sim{42, LinkOracle::RunTarget::sim};
+  EXPECT(on_cpu.is_cpu());
+  EXPECT(!on_cpu.is_sim());
+  EXPECT(on_sim.is_sim());
+  EXPECT(!on_sim.is_cpu());
+}
+
+VM_UNIT_TEST_CASE(LinkOracle_ReadHeaderSizeIsCountTimesEight) {
+  const std::vector<uint8_t> bytes = MakeHeader({{128, 52016}, {256, 52100}});
+  EXPECT_EQ(static_cast<size_t>(4 + 16),
+            LinkOracle::ReadHeaderSize(bytes.data(), bytes.size()));
+
+  // An empty table is well-formed: every function changed.
+  const std::vector<uint8_t> empty = MakeHeader({});
+  EXPECT_EQ(static_cast<size_t>(4),
+            LinkOracle::ReadHeaderSize(empty.data(), empty.size()));
+}
+
+VM_UNIT_TEST_CASE(LinkOracle_ReadHeaderSizeRejectsMalformed) {
+  EXPECT_EQ(static_cast<size_t>(0), LinkOracle::ReadHeaderSize(nullptr, 100));
+
+  // Too short to hold even the count.
+  const uint8_t stub[3] = {1, 0, 0};
+  EXPECT_EQ(static_cast<size_t>(0), LinkOracle::ReadHeaderSize(stub, 3));
+
+  // Declares two entries but carries one. Reading this as a header would walk
+  // eight bytes past the buffer.
+  std::vector<uint8_t> truncated = MakeHeader({{128, 52016}, {256, 52100}});
+  truncated.resize(truncated.size() - 8);
+  EXPECT_EQ(static_cast<size_t>(0),
+            LinkOracle::ReadHeaderSize(truncated.data(), truncated.size()));
+
+  // A negative count must not become a huge size_t.
+  std::vector<uint8_t> negative = MakeHeader({{1, 2}});
+  const int32_t minus_one = -1;
+  memcpy(negative.data(), &minus_one, 4);
+  EXPECT_EQ(static_cast<size_t>(0),
+            LinkOracle::ReadHeaderSize(negative.data(), negative.size()));
+
+  // An absurd count must be refused on its own, before the size check can be
+  // satisfied by a correspondingly absurd buffer.
+  std::vector<uint8_t> absurd = MakeHeader({{1, 2}});
+  const int32_t huge = 1 << 25;
+  memcpy(absurd.data(), &huge, 4);
+  EXPECT_EQ(static_cast<size_t>(0),
+            LinkOracle::ReadHeaderSize(absurd.data(), absurd.size()));
+}
+
+VM_UNIT_TEST_CASE(LinkOracle_FromBufferParsesTheTable) {
+  // First pair is the one their own s1 sample starts with.
+  const std::vector<uint8_t> bytes =
+      MakeHeader({{128, 52016}, {256, 52100}, {1024, 60000}});
+  std::unique_ptr<LinkOracle> oracle =
+      LinkOracle::fromBuffer(bytes.data(), bytes.size());
+  EXPECT(oracle != nullptr);
+  EXPECT_EQ(static_cast<size_t>(4 + 24), oracle->header_size());
+  EXPECT_EQ(static_cast<intptr_t>(3), oracle->entry_count());
+  EXPECT(oracle->HasPatch());
+}
+
+VM_UNIT_TEST_CASE(LinkOracle_FromBufferSurvivesTheSourceBufferGoingAway) {
+  std::unique_ptr<LinkOracle> oracle;
+  {
+    const std::vector<uint8_t> bytes = MakeHeader({{128, 52016}});
+    oracle = LinkOracle::fromBuffer(bytes.data(), bytes.size());
+  }
+  EXPECT(oracle != nullptr);
+  // Would read freed memory if fromBuffer had kept a pointer instead of a copy.
+  EXPECT(oracle->RunTargetFromPatchOffset(128).is_cpu());
+  EXPECT_EQ(static_cast<int64_t>(52016),
+            oracle->RunTargetFromPatchOffset(128).offset);
+}
+
+VM_UNIT_TEST_CASE(LinkOracle_FromBufferRejectsMalformed) {
+  EXPECT(LinkOracle::fromBuffer(nullptr, 8) == nullptr);
+  const uint8_t stub[2] = {0, 0};
+  EXPECT(LinkOracle::fromBuffer(stub, 2) == nullptr);
+}
+
+VM_UNIT_TEST_CASE(LinkOracle_EmptyTableHasNoPatch) {
+  const std::vector<uint8_t> bytes = MakeHeader({});
+  std::unique_ptr<LinkOracle> oracle =
+      LinkOracle::fromBuffer(bytes.data(), bytes.size());
+  EXPECT(oracle != nullptr);
+  EXPECT_EQ(static_cast<intptr_t>(0), oracle->entry_count());
+  EXPECT(!oracle->HasPatch());
+  // With nothing linked, every patch offset must be simulated.
+  const LinkOracle::RunTargetOffset r = oracle->RunTargetFromPatchOffset(128);
+  EXPECT(r.is_sim());
+  EXPECT_EQ(static_cast<int64_t>(128), r.offset);
+}
+
+VM_UNIT_TEST_CASE(LinkOracle_PatchOffsetHitRunsOnCpuAtTheBaseOffset) {
+  const std::vector<uint8_t> bytes = MakeHeader({{128, 52016}, {256, 52100}});
+  std::unique_ptr<LinkOracle> oracle =
+      LinkOracle::fromBuffer(bytes.data(), bytes.size());
+  EXPECT(oracle != nullptr);
+
+  const LinkOracle::RunTargetOffset a = oracle->RunTargetFromPatchOffset(128);
+  EXPECT(a.is_cpu());
+  EXPECT_EQ(static_cast<int64_t>(52016), a.offset);
+
+  const LinkOracle::RunTargetOffset b = oracle->RunTargetFromPatchOffset(256);
+  EXPECT(b.is_cpu());
+  EXPECT_EQ(static_cast<int64_t>(52100), b.offset);
+}
+
+VM_UNIT_TEST_CASE(LinkOracle_PatchOffsetMissIsSimulatedInPlace) {
+  const std::vector<uint8_t> bytes = MakeHeader({{128, 52016}});
+  std::unique_ptr<LinkOracle> oracle =
+      LinkOracle::fromBuffer(bytes.data(), bytes.size());
+  EXPECT(oracle != nullptr);
+
+  // 999 is not in the table: the linker could not prove it unchanged.
+  const LinkOracle::RunTargetOffset r = oracle->RunTargetFromPatchOffset(999);
+  EXPECT(r.is_sim());
+  EXPECT_EQ(static_cast<int64_t>(999), r.offset);
+
+  // A base offset must not answer the patch-side query. 52016 is the *base*
+  // half of the only pair; asking it as a patch offset has to miss, otherwise
+  // the two caches are aliased.
+  EXPECT(oracle->RunTargetFromPatchOffset(52016).is_sim());
+}
+
+VM_UNIT_TEST_CASE(LinkOracle_BaseOffsetQueryIsTheReverseDirection) {
+  const std::vector<uint8_t> bytes = MakeHeader({{128, 52016}});
+  std::unique_ptr<LinkOracle> oracle =
+      LinkOracle::fromBuffer(bytes.data(), bytes.size());
+  EXPECT(oracle != nullptr);
+
+  const LinkOracle::RunTargetOffset hit = oracle->RunTargetFromBaseOffset(52016);
+  EXPECT(hit.is_sim());
+  EXPECT_EQ(static_cast<int64_t>(128), hit.offset);
+
+  const LinkOracle::RunTargetOffset miss = oracle->RunTargetFromBaseOffset(7);
+  EXPECT(miss.is_cpu());
+  EXPECT_EQ(static_cast<int64_t>(7), miss.offset);
+}
+
+VM_UNIT_TEST_CASE(LinkOracle_DuplicateRowKeepsTheFirstPairing) {
+  // Their tables have unique offsets on both sides (1052/1052). A repeat is a
+  // malformed file; it must not silently redirect an already-paired function.
+  const std::vector<uint8_t> bytes = MakeHeader({{128, 52016}, {128, 99999}});
+  std::unique_ptr<LinkOracle> oracle =
+      LinkOracle::fromBuffer(bytes.data(), bytes.size());
+  EXPECT(oracle != nullptr);
+  EXPECT_EQ(static_cast<int64_t>(52016),
+            oracle->RunTargetFromPatchOffset(128).offset);
+}
+
+VM_UNIT_TEST_CASE(LinkOracle_SharedIsNullUntilInstalled) {
+  // Install() takes ownership, so save and restore nothing -- instead assert
+  // the transition and then clear, leaving the process as it was found.
+  LinkOracle::Install(nullptr);
+  EXPECT(LinkOracle::shared() == nullptr);
+
+  const std::vector<uint8_t> bytes = MakeHeader({{128, 52016}});
+  LinkOracle::Install(LinkOracle::fromBuffer(bytes.data(), bytes.size()));
+  EXPECT(LinkOracle::shared() != nullptr);
+  EXPECT(LinkOracle::shared()->HasPatch());
+  EXPECT_EQ(LinkOracle::shared(), LinkOracle::shared());
+
+  LinkOracle::Install(nullptr);
+  EXPECT(LinkOracle::shared() == nullptr);
+}
+
+}  // namespace dart

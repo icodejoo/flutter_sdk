@@ -60,6 +60,7 @@
 #include "vm/service.h"
 #include "vm/service_event.h"
 #include "vm/service_isolate.h"
+#include "vm/shorebird/shorebird.h"
 #include "vm/stack_frame.h"
 #include "vm/symbols.h"
 #include "vm/tags.h"
@@ -7272,19 +7273,34 @@ DART_EXPORT bool Dart_ShorebirdLoadVmcode(const char* vmcode_path) {
 // member.
 #if defined(SIMULATOR_AVAILABLE) && defined(TARGET_ARCH_ARM64)
   if (vmcode_path == nullptr) return false;
-  
+
   FILE* f = fopen(vmcode_path, "rb");
   if (f == nullptr) return false;
-  
+
   uint32_t n_entries = 0;
   if (fread(&n_entries, 4, 1, f) != 1) { fclose(f); return false; }
   if (n_entries > 65536) { fclose(f); return false; }
-  
+
+  // Read the whole header back and hand it to LinkOracle, which is how they
+  // consume this table: LinkOracle::shared() answers, per code offset, whether
+  // that function runs the base's native code or has to be simulated. Their
+  // deserializer queries it -- see runtime/vm/shorebird/shorebird.h.
+  const size_t header_size = 4 + static_cast<size_t>(n_entries) * 8;
+  std::unique_ptr<uint8_t[]> header(new uint8_t[header_size]);
+  rewind(f);
+  const bool header_read = fread(header.get(), 1, header_size, f) == header_size;
   fclose(f);
+  if (!header_read) return false;
+
+  std::unique_ptr<LinkOracle> oracle =
+      LinkOracle::fromBuffer(header.get(), header_size);
+  if (oracle == nullptr) return false;
+  LinkOracle::Install(std::move(oracle));
+
   // Store the vmcode path; the Simulator will read and apply it lazily
   // when the first isolate creates its Simulator via Simulator::Current().
   Simulator::SetPendingVmcodeFile(vmcode_path);
-  
+
   return n_entries > 0;
 #else
   return false;
