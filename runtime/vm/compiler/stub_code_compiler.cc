@@ -2436,7 +2436,14 @@ void StubCodeCompiler::GenerateResumeStub() {
   __ AddImmediate(kSrcFrame, kSuspendState,
                   target::SuspendState::payload_offset() - kHeapObjectTag);
   __ AddImmediate(kDstFrame, SPREG, num_saved_regs * target::kWordSize);
+#if defined(TARGET_ARCH_ARM64)
+  // Shorebird copies with the assembler scratch rather than kTemp here. The
+  // only visible effect is which register the two-instruction copy loop names,
+  // but reproducing it is what makes this stub match theirs word for word.
+  __ CopyMemoryWords(kSrcFrame, kDstFrame, kFrameSize, TMP);
+#else
   __ CopyMemoryWords(kSrcFrame, kDstFrame, kFrameSize, kTemp);
+#endif
   if (kDstFrame == CODE_REG) {
     __ PopRegister(CODE_REG);
   }
@@ -2450,6 +2457,23 @@ void StubCodeCompiler::GenerateResumeStub() {
                          target::SuspendState::pc_offset());
   __ StoreZero(FieldAddress(kSuspendState, target::SuspendState::pc_offset()),
                kTemp);
+
+#if defined(TARGET_ARCH_ARM64)
+  // Shorebird: park the resume PC where ResumeOnCPU and ResumeOnSimulator
+  // expect to find it. It must not already be set -- two resumes in flight at
+  // once would lose one, so the stub traps rather than overwriting.
+  {
+    Label no_pending_resume;
+    __ LoadFromOffset(TMP, THR,
+                      dart::Thread::simulator_async_resume_pc_offset());
+    __ CompareRegisters(TMP, ZR);
+    __ BranchIf(EQUAL, &no_pending_resume);
+    __ Breakpoint();
+    __ Bind(&no_pending_resume);
+    __ StoreToOffset(kResumePc, THR,
+                     dart::Thread::simulator_async_resume_pc_offset());
+  }
+#endif
 
 #if defined(TARGET_ARCH_X64) || defined(TARGET_ARCH_IA32)
   // Adjust resume PC to skip extra epilogue generated on x86
@@ -2491,7 +2515,40 @@ void StubCodeCompiler::GenerateResumeStub() {
   __ LoadFromOffset(CallingConventions::kReturnReg, FPREG,
                     param_offset + 3 * target::kWordSize);
 
+#if defined(TARGET_ARCH_ARM64)
+  // Shorebird: decide where the resume PC can actually run. Inside the base
+  // snapshot's instruction range it is code the CPU compiled and ResumeOnCPU
+  // takes it; outside, it came from the patch and only the simulator can
+  // interpret it. With no base range recorded there is nothing to compare
+  // against, so clear the parked PC again and jump straight there.
+  {
+    Label have_base_range, on_simulator;
+    __ LoadFromOffset(TMP, THR,
+                      dart::Thread::base_instructions_entry_point_offset());
+    __ CompareImmediate(TMP, 0);
+    __ BranchIf(NOT_EQUAL, &have_base_range);
+    __ StoreZero(
+        Address(THR, dart::Thread::simulator_async_resume_pc_offset()), kTemp);
+    __ Jump(kResumePc);
+
+    __ Bind(&have_base_range);
+    __ CompareRegisters(kResumePc, TMP);
+    __ BranchIf(LESS, &on_simulator);
+    __ LoadFromOffset(TMP, THR, dart::Thread::base_instructions_end_offset());
+    __ CompareRegisters(kResumePc, TMP);
+    __ BranchIf(GREATER_EQUAL, &on_simulator);
+    __ LoadFromOffset(TMP, THR,
+                      dart::Thread::resume_on_cpu_entry_point_offset());
+    __ Jump(TMP);
+
+    __ Bind(&on_simulator);
+    __ LoadFromOffset(TMP, THR,
+                      dart::Thread::resume_on_simulator_entry_point_offset());
+    __ Jump(TMP);
+  }
+#else
   __ Jump(kResumePc);
+#endif
 
   __ Comment("Call runtime to throw exception or deopt");
   __ Bind(&call_runtime);

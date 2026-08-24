@@ -960,6 +960,78 @@ ISOLATE_UNIT_TEST_CASE(StubCode_ShorebirdRunDartOnCPUMatchesTheirBytes) {
   }
 }
 
+// Resume and ResumeInterpreter are the two stubs on their list that are
+// *upstream* stubs -- Resume one Shorebird extended, ResumeInterpreter one it
+// left alone. That makes them the only two whose size depends on build
+// configuration: upstream's generator emits debug and non-product checks, so a
+// release run_vm_tests sees 312 and 60 bytes where their product gen_snapshot
+// emits 192 and 52. An earlier version of this test asserted the product sizes
+// and failed for that reason, not because anything was wrong with the code.
+//
+// So these tests pin the Shorebird-specific instructions and nothing else. The
+// word-for-word comparison against theirs -- 40 of 48 and 12 of 13, every
+// difference a Thread displacement -- is only meaningful between two product
+// builds, and belongs to the product-build oracle rather than here.
+static intptr_t CountWord(const Code& stub, uint32_t word) {
+  const uint32_t* w = reinterpret_cast<const uint32_t*>(stub.EntryPoint());
+  const intptr_t n = stub.Size() / 4;
+  intptr_t count = 0;
+  for (intptr_t i = 0; i < n; i++) {
+    if (w[i] == word) count++;
+  }
+  return count;
+}
+
+static uint32_t LdStThr(uint32_t base, intptr_t off, uint32_t rt) {
+  return base | (static_cast<uint32_t>(off / 8) << 10) |
+         (static_cast<uint32_t>(THR) << 5) | rt;
+}
+
+ISOLATE_UNIT_TEST_CASE(StubCode_ShorebirdResumeCarriesTheSimulatorDispatch) {
+  const Code& stub = StubCode::Resume();
+  constexpr uint32_t kLdr = 0xf9400000u;
+  constexpr uint32_t kStr = 0xf9000000u;
+  const intptr_t pc = Thread::simulator_async_resume_pc_offset();
+
+  // Insertion one: park the resume PC, having checked nothing was parked.
+  EXPECT_EQ(static_cast<intptr_t>(1), CountWord(stub, LdStThr(kLdr, pc, 16)));
+  EXPECT_EQ(static_cast<intptr_t>(1), CountWord(stub, LdStThr(kStr, pc, 1)));
+  // Insertion two: the range dispatch, and the clear on the no-range path.
+  EXPECT_EQ(static_cast<intptr_t>(1), CountWord(stub, LdStThr(kStr, pc, 31)));
+  EXPECT_EQ(
+      static_cast<intptr_t>(1),
+      CountWord(stub, LdStThr(kLdr,
+                              Thread::base_instructions_entry_point_offset(),
+                              16)));
+  EXPECT_EQ(static_cast<intptr_t>(1),
+            CountWord(stub, LdStThr(kLdr, Thread::base_instructions_end_offset(),
+                                    16)));
+  EXPECT_EQ(static_cast<intptr_t>(1),
+            CountWord(stub, LdStThr(kLdr,
+                                    Thread::resume_on_cpu_entry_point_offset(),
+                                    16)));
+  EXPECT_EQ(
+      static_cast<intptr_t>(1),
+      CountWord(stub, LdStThr(kLdr,
+                              Thread::resume_on_simulator_entry_point_offset(),
+                              16)));
+}
+
+// ResumeInterpreter needed no work at all, which is worth pinning because it was
+// twice recorded as "cannot be transcribed, needs a new runtime entry" and it is
+// neither: an upstream stub calling an upstream runtime entry, already matching
+// theirs 12 of 13 words.
+ISOLATE_UNIT_TEST_CASE(StubCode_ShorebirdResumeInterpreterAlreadyMatches) {
+  const Code& stub = StubCode::ResumeInterpreter();
+  EXPECT_EQ(static_cast<intptr_t>(1),
+            CountWord(stub,
+                      LdStThr(0xf9400000u,
+                              Thread::ResumeInterpreter_entry_point_offset(),
+                              5)));
+  EXPECT_EQ(static_cast<intptr_t>(1),
+            CountWord(stub, 0xd2800064u));  // mov x4, #0x3 -- three arguments
+}
+
 // The Sim->CPU config must report the real stub, not the empty range that stood in while
 // no stub existed. With a real range, EnsureStubPage maps a page and AllocateMetadata can
 // hand out a pad. This is also what puts a live reference from wrapper.cc into StubCode,
