@@ -2000,6 +2000,21 @@ class Assembler : public AssemblerBase {
                         int64_t imm,
                         OperandSize sz = kEightBytes) override;
 
+  // Shorebird. How many instructions a load or store from this offset will
+  // take, without emitting any. Their ObjectPoolEditor calls it to decide
+  // whether moving an object pool entry changes the code size at every site
+  // that reads it -- a move that does not is free, a move that does is not.
+  //
+  // Not derived from their disassembly: their InstructionCountNoPadding at
+  // 0x1001a2b54 calls this and does not inline it, so only the signature and
+  // the fact that it exists are theirs. The counts come from PrepareLargeOffset
+  // below, which is the code being counted, and the test assembles at each
+  // offset and compares -- so this cannot drift from what is actually emitted.
+  static intptr_t InstructionCountForLoadStoreFromOffset(
+      int32_t offset,
+      OperandSize sz = kEightBytes,
+      Address::AddressType addr_type = Address::AddressType::Offset);
+
   Address PrepareLargeOffset(Register base,
                              int32_t offset,
                              OperandSize sz,

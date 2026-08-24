@@ -1025,6 +1025,35 @@ void Assembler::CompareImmediate(Register rn, int64_t imm, OperandSize sz) {
   }
 }
 
+// Shorebird. Counted by assembling, not by reasoning about the cases.
+//
+// PrepareLargeOffset below decides between a bare offset, an add plus a
+// 12-bit offset, and LoadImmediate plus a register offset, and LoadImmediate
+// itself is a movz/movk sequence whose length depends on the bits set. A
+// hand-written count of all that would be a second implementation of the same
+// rules, free to drift from the first the moment either changes. Running the
+// real one and measuring cannot.
+//
+// PP as the base because it is what an object pool load actually uses, and
+// because PrepareLargeOffset takes a different path for CSP.
+//
+// ⚠️ Needs a current thread: AssemblerBase is a StackResource, so constructing
+// one without a ThreadState dereferences null. The editor runs with a thread,
+// so this is not a restriction in practice -- but it is asserted rather than
+// left to segfault, which is how it first showed up.
+intptr_t Assembler::InstructionCountForLoadStoreFromOffset(
+    int32_t offset,
+    OperandSize sz,
+    Address::AddressType addr_type) {
+  ASSERT(ThreadState::Current() != nullptr);
+  compiler::ObjectPoolBuilder pool_builder;
+  Assembler assembler(&pool_builder);
+  const intptr_t before = assembler.CodeSize();
+  assembler.PrepareLargeOffset(PP, offset, sz, addr_type);
+  // Plus the load or store itself, which PrepareLargeOffset does not emit.
+  return (assembler.CodeSize() - before) / Instr::kInstrSize + 1;
+}
+
 Address Assembler::PrepareLargeOffset(Register base,
                                       int32_t offset,
                                       OperandSize sz,
