@@ -577,6 +577,102 @@ ISOLATE_UNIT_TEST_CASE(StubCode_ShorebirdResumeOnSimulatorMatchesTheirBytes) {
   }
 }
 
+// Shorebird SimulatorCallNativeThroughSafepoint, 42 instructions / 168 bytes.
+// Twelve words encode a Thread offset and are re-derived; the other thirty are
+// pinned, and they include every constant the transcription had to get right --
+// the acquired/unacquired safepoint states, native and generated execution
+// states, kExitThroughFfi and VMTag::kDartTagId.
+ISOLATE_UNIT_TEST_CASE(StubCode_ShorebirdCallNativeThroughSafepointMatchesTheirBytes) {
+  const Code& stub = StubCode::SimulatorCallNativeThroughSafepoint();
+  EXPECT_EQ(static_cast<intptr_t>(168), static_cast<intptr_t>(stub.Size()));
+  const uint32_t* w = reinterpret_cast<const uint32_t*>(stub.EntryPoint());
+
+  static const uint32_t kExpected[42] = {
+      0xaa1e03f3u,  // [0]
+      0xd280002au,  // [1]
+      0u,  // [2]  derived
+      0u,  // [3]  derived
+      0u,  // [4]  derived
+      0xd280004au,  // [5]
+      0u,  // [6]  derived
+      0u,  // [7]  derived
+      0x8b110351u,  // [8]
+      0xc85f7e2au,  // [9]
+      0xf100015fu,  // [10]
+      0x540000a1u,  // [11]
+      0u,  // [12]  derived
+      0xc8107e2au,  // [13]
+      0xb4000090u,  // [14]
+      0x17fffffau,  // [15]
+      0u,  // [16]  derived
+      0xd63f0220u,  // [17]
+      0x910003f9u,  // [18]
+      0x910001ffu,  // [19]
+      0xd4362500u,  // [20]
+      0x910003efu,  // [21]
+      0x9100033fu,  // [22]
+      0u,  // [23]  derived
+      0x8b110351u,  // [24]
+      0xc85f7e2au,  // [25]
+      0u,  // [26]  derived
+      0x540000a1u,  // [27]
+      0xd280000au,  // [28]
+      0xc8107e2au,  // [29]
+      0xb4000090u,  // [30]
+      0x17fffffau,  // [31]
+      0u,  // [32]  derived
+      0xd63f0220u,  // [33]
+      0xd280010au,  // [34]
+      0u,  // [35]  derived
+      0xd280002au,  // [36]
+      0u,  // [37]  derived
+      0u,  // [38]  derived
+      0xd280000au,  // [39]
+      0u,  // [40]  derived
+      0xd65f0260u,  // [41]
+  };
+
+  auto ldst_thr = [](uint32_t base, intptr_t off, uint32_t rt) {
+    return base | (static_cast<uint32_t>(off / 8) << 10) |
+           (static_cast<uint32_t>(THR) << 5) | rt;
+  };
+  // movz Xd, #imm16: 0xd2800000 | imm16 << 5 | rd.
+  auto movz = [](intptr_t imm, uint32_t rd) {
+    return 0xd2800000u | (static_cast<uint32_t>(imm) << 5) | rd;
+  };
+  constexpr uint32_t kLdr = 0xf9400000u;
+  constexpr uint32_t kStr = 0xf9000000u;
+  using T = compiler::target::Thread;
+  EXPECT_EQ(ldst_thr(kStr, T::top_exit_frame_info_offset(), 29), w[2]);
+  EXPECT_EQ(ldst_thr(kStr, T::exit_through_ffi_offset(), 10), w[3]);
+  EXPECT_EQ(ldst_thr(kStr, T::vm_tag_offset(), 9), w[4]);
+  EXPECT_EQ(ldst_thr(kStr, T::execution_state_offset(), 10), w[6]);
+  EXPECT_EQ(movz(T::safepoint_state_offset(), 17), w[7]);
+  EXPECT_EQ(ldst_thr(kLdr, Thread::enter_safepoint_entry_point_offset(), 17),
+            w[16]);
+  EXPECT_EQ(movz(T::safepoint_state_offset(), 17), w[23]);
+  EXPECT_EQ(ldst_thr(kLdr, Thread::exit_safepoint_entry_point_offset(), 17),
+            w[32]);
+  EXPECT_EQ(ldst_thr(kStr, T::vm_tag_offset(), 10), w[35]);
+  EXPECT_EQ(ldst_thr(kStr, T::execution_state_offset(), 10), w[37]);
+  EXPECT_EQ(ldst_thr(kStr, T::top_exit_frame_info_offset(), 31), w[38]);
+  EXPECT_EQ(ldst_thr(kStr, T::exit_through_ffi_offset(), 10), w[40]);
+
+  // The safepoint state values are build-dependent -- product and release
+  // disagree -- so they are derived too. Found by diffing the same stub out of
+  // both builds: the words that move between configurations are exactly the
+  // ones that must not be literals.
+  const uword acq = compiler::target::Thread::native_safepoint_state_acquired();
+  EXPECT_EQ(0xd2800000u | (static_cast<uint32_t>(acq) << 5) | 10u, w[12]);
+  EXPECT_EQ(0xf1000000u | (static_cast<uint32_t>(acq) << 10) | (10u << 5) | 31u,
+            w[26]);
+
+  for (intptr_t i = 0; i < 42; i++) {
+    if (kExpected[i] == 0u) continue;
+    EXPECT_EQ(kExpected[i], w[i]);
+  }
+}
+
 // The Sim->CPU config must report the real stub, not the empty range that stood in while
 // no stub existed. With a real range, EnsureStubPage maps a page and AllocateMetadata can
 // hand out a pad. This is also what puts a live reference from wrapper.cc into StubCode,
