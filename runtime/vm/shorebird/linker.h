@@ -7,6 +7,7 @@
 
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "platform/globals.h"
@@ -154,6 +155,44 @@ class ShorebirdLinker {
   // Pool slots below this are never mapped: their stage 1 skips a pair unless
   // both sides are >= 8 (0x10019d72c, a cmp/ccmp against 8).
   static constexpr intptr_t kFirstMappablePoolIndex = 8;
+
+  // Their `dart::groupBy<T>`, which is an out-of-line symbol in their
+  // gen_snapshot (0x10019aa08) and therefore fully readable:
+  //
+  //   unordered_map<string, vector<T>> groupBy(const vector<T>&,
+  //                                            string (T::*key)() const)
+  //
+  // The body strides sizeof(T) and appends each item to the bucket its key
+  // names. We take a plain function rather than a member pointer -- the
+  // template argument is the only thing that differs and their two call sites
+  // both constant-fold it, so a member pointer would buy nothing but syntax.
+  template <typename T, typename KeyFn>
+  static std::unordered_map<std::string, std::vector<T>> GroupBy(
+      const std::vector<T>& items,
+      KeyFn key) {
+    std::unordered_map<std::string, std::vector<T>> groups;
+    for (const T& item : items) {
+      groups[key(item)].push_back(item);
+    }
+    return groups;
+  }
+
+  // The link results the three stages consume: base/patch class pairs that the
+  // two link-info files agree on unambiguously.
+  //
+  // Decoded from the first half of InitializeWithClassTableLinkInfo. Both sides
+  // are grouped by ClassInfo's hash (0x10019aa70 reads the string at +0x20,
+  // which is class_hash_, not class_name_ at +0x08), and a group is only usable
+  // when it holds exactly one class -- the patch side checked at 0x100199ad4
+  // and the base side at 0x100199dd4. A hash naming two classes on either side
+  // is ambiguous, so it pairs nothing.
+  static std::vector<ClassIdPair> ComputeClassTableLinkResults(
+      const ClassTableLinkInfo& base,
+      const ClassTableLinkInfo& patch);
+
+  // Runs the producer and the three stages, and honours --print_shorebird_info
+  // by printing their four report lines. Returns mapping[patch_cid].
+  std::vector<intptr_t> LinkClassTables(MappingCounts* counts) const;
 
   // Accessors for tests and diagnostics. Return raw pointers — ownership stays
   // with the linker.
