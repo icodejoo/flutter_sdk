@@ -58,10 +58,15 @@ DEFINE_FLAG(charp,
 // Their description string, verbatim. A bool, not a charp: their engine reads
 // it with `ldrb` and compares against 1.
 //
-// Both sides of the fork have one. In gen_snapshot it gates the three-stage
-// object-pool mapping report, which is still blocked -- see the spike README.
-// In the engine it gates Deserializer::PrintShorebirdStats, which is not, so
-// this is half implemented on purpose rather than by omission.
+// Both sides of the fork have one, and both are now implemented. In
+// gen_snapshot it gates the three-stage mapping report, printed once for the
+// class table and once for the object pool by ShorebirdLinker::LinkClassTables
+// and LinkObjectPools; in the engine it gates
+// Deserializer::PrintShorebirdStats.
+//
+// The gen_snapshot half was blocked for a long time and this comment used to
+// say so. Its eight lines now match theirs exactly on their own link-info
+// files -- see shorebird_info_check.sh in the spike.
 DEFINE_FLAG(bool,
             print_shorebird_info,
             false,
