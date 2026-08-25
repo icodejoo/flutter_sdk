@@ -401,6 +401,7 @@ vm_sources_tests = [
   "shorebird/wrapper_stub_test.cc",
   "shorebird/linker_test.cc",
   "shorebird/dd_voting_test.cc",
+  "shorebird/link_info_test.cc",
   "shorebird/shorebird_test.cc",
   "shorebird_cpu_to_sim_test.cc",
   "shorebird_sim_to_cpu_test.cc",

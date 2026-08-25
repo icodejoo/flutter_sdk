@@ -20,6 +20,7 @@ namespace dart {
 class Thread;
 // Forward declared rather than including vm/datastream.h, which is heavy.
 class BaseWriteStream;
+class ReadStream;
 
 // Link information describing a base snapshot's class table, so a patch
 // compiled later can be mapped onto it.
@@ -123,6 +124,149 @@ struct SelectorRowInfo {
   intptr_t offset;                                   // assigned table offset
   std::string hash;                                  // empty in every sample so far
   std::vector<std::pair<intptr_t, intptr_t>> ranges;  // Interval begin/end, end exclusive
+};
+
+// Their own declarations for the two structs above, recovered from the engine
+// dSYM's DWARF for link_info.h (the mappers are absent from it, these are not):
+//
+//   class ClassInfo               link_info.h:93,  0x38 bytes
+//     cid         class_id_       @0x00 (line 107)
+//     ClassName   class_name_     @0x08 (line 110)
+//     ClassHash   class_hash_     @0x20 (line 113)
+//     ClassInfo(cid, ClassName, ClassHash)                          line 95
+//     static ClassInfo ReadFromStream(ReadStream*)                  line 98
+//
+//   class SelectorRowInfo         link_info.h:162, 0x38 bytes
+//     SelectorOffset offset_      @0x00 (line 179)
+//     SelectorHash   hash_        @0x08 (line 182)
+//     vector<IntervalInfo> ranges_@0x20 (line 185)
+//     SelectorRowInfo(int, const Sha256Hash&, const vector<IntervalInfo>&)
+//
+// The mangled constructors show ClassName and ClassHash are plain std::string
+// typedefs, while SelectorHash really is the Sha256Hash class below -- an
+// asymmetry that is theirs, not a transcription slip. Our field names differ
+// and are deliberately left alone: renaming them buys interface fidelity we
+// cannot observe in any output, at the cost of churn through byte-exact dumps.
+// Recorded here so the divergence is known rather than forgotten.
+
+// A hash carried as its own type rather than a bare string.
+//
+// Named for SHA-256 by them, but every value in their own object pool link
+// info is 40 hex characters, which is SHA-1's width, not SHA-256's. Reproduced
+// under their name and with their width behaviour: this class does not
+// validate the length, because theirs demonstrably does not either.
+class Sha256Hash {
+ public:
+  Sha256Hash() {}
+  explicit Sha256Hash(std::string value) : value_(std::move(value)) {}
+
+  const std::string& value() const { return value_; }
+
+  bool ReadFromStream(ReadStream* stream);
+  void WriteToStream(BaseWriteStream* stream) const;
+
+  bool operator==(const Sha256Hash& other) const {
+    return value_ == other.value_;
+  }
+
+ private:
+  std::string value_;  // @0x00
+};
+
+// A half-open index range. Their link_info.h:141, 0x10 bytes, start_ @0x00 and
+// end_ @0x08, both intptr_t, constructed from (long, long).
+struct IntervalInfo {
+  IntervalInfo() : start_(0), end_(0) {}
+  IntervalInfo(intptr_t start, intptr_t end) : start_(start), end_(end) {}
+
+  bool operator==(const IntervalInfo& other) const {
+    return start_ == other.start_ && end_ == other.end_;
+  }
+
+  intptr_t start_;
+  intptr_t end_;
+};
+
+// One code object's contribution to the object pool link info.
+//
+// Their link_info.h:48, 0x60 bytes. Field order and offsets from the engine
+// dSYM; the wire order below is the same order and was confirmed by parsing
+// their own artifacts to the byte (see ObjectPoolLinkInfo).
+//
+//   SelfHash     self_hash_            @0x00 (line 74)
+//   SubgraphHash op_subgraph_hash_     @0x18 (line 80)
+//   vector<uword> self_pp_indices_     @0x30 (line 85)
+//   vector<uword> subgraph_pp_indices_ @0x48 (line 90)
+//
+// SelfHash and SubgraphHash are std::string typedefs, not Sha256Hash: their
+// constructor mangles as CodeInfo(std::string, std::string, vector<unsigned
+// long>, vector<unsigned long>).
+struct CodeInfo {
+  CodeInfo() {}
+  CodeInfo(std::string self_hash,
+           std::string op_subgraph_hash,
+           std::vector<uintptr_t> self_pp_indices,
+           std::vector<uintptr_t> subgraph_pp_indices)
+      : self_hash_(std::move(self_hash)),
+        op_subgraph_hash_(std::move(op_subgraph_hash)),
+        self_pp_indices_(std::move(self_pp_indices)),
+        subgraph_pp_indices_(std::move(subgraph_pp_indices)) {}
+
+  bool operator==(const CodeInfo& other) const {
+    return self_hash_ == other.self_hash_ &&
+           op_subgraph_hash_ == other.op_subgraph_hash_ &&
+           self_pp_indices_ == other.self_pp_indices_ &&
+           subgraph_pp_indices_ == other.subgraph_pp_indices_;
+  }
+
+  std::string self_hash_;
+  std::string op_subgraph_hash_;
+  std::vector<uintptr_t> self_pp_indices_;
+  std::vector<uintptr_t> subgraph_pp_indices_;
+};
+
+// Link information describing a snapshot's object pool.
+//
+// The format was undetermined until the dSYM gave CodeInfo's field list; with
+// it, both of their artifacts parse to the byte with nothing left over:
+//
+//   unsigned count                              1380
+//   count x CodeInfo, in declaration order
+//   unsigned num_indices                        385
+//   num_indices x unsigned                      ascending pool indices
+//   unsigned num_pool_entries                   1421
+//
+// The trailing count is the whole pool's size, and 1113 + 292 + 16 from their
+// three-stage report adds up to exactly it.
+//
+// What the 385 indices mean is NOT established, so they are carried under a
+// descriptive name rather than an interpretive one. Measured, not guessed:
+// they are ascending, identical between base and patch, a strict subset of the
+// 1126 indices the records reference, and they match none of "all minus
+// self", "all minus subgraph", or "all minus either". Naming them for a
+// hypothesis none of those tests support is the mistake `0xd8` already was.
+class ObjectPoolLinkInfo {
+ public:
+  ObjectPoolLinkInfo(std::vector<CodeInfo> codes,
+                     std::vector<uintptr_t> indices,
+                     intptr_t num_pool_entries)
+      : codes_(std::move(codes)),
+        indices_(std::move(indices)),
+        num_pool_entries_(num_pool_entries) {}
+
+  const std::vector<CodeInfo>& codes() const { return codes_; }
+  const std::vector<uintptr_t>& indices() const { return indices_; }
+  intptr_t num_pool_entries() const { return num_pool_entries_; }
+
+  // Returns nullptr on any malformed input rather than aborting: the caller
+  // hands this whatever bytes an embedder supplied.
+  static std::unique_ptr<ObjectPoolLinkInfo> ReadFromStream(ReadStream* stream);
+  void WriteToStream(BaseWriteStream* stream) const;
+
+ private:
+  std::vector<CodeInfo> codes_;
+  std::vector<uintptr_t> indices_;
+  intptr_t num_pool_entries_;
 };
 
 // Not a ZoneObject -- see the note on ClassTableLinkInfo.

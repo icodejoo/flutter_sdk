@@ -377,6 +377,103 @@ void PrintClassTableLinkInfoIfRequested(Thread* thread) {
 }
 
 
+namespace {
+
+// The string encoding shared by every link-info file: an unsigned length
+// followed by that many *signed* varints, one per character. Two different
+// terminator markers are in play -- 0x80 for unsigned, 0xC0 for signed -- and
+// mixing them up decodes hex digits into five-figure numbers, which is how
+// this was got wrong the first time.
+bool ReadString(ReadStream* stream, std::string* out) {
+  if (stream->PendingBytes() <= 0) return false;
+  const intptr_t length = stream->ReadUnsigned<intptr_t>();
+  // A length is bounded by what is left: one character costs at least one byte.
+  if (length < 0 || length > stream->PendingBytes()) return false;
+  out->clear();
+  out->reserve(static_cast<size_t>(length));
+  for (intptr_t i = 0; i < length; i++) {
+    if (stream->PendingBytes() <= 0) return false;
+    out->push_back(static_cast<char>(stream->Read<int32_t>()));
+  }
+  return true;
+}
+
+bool ReadIndexVector(ReadStream* stream, std::vector<uintptr_t>* out) {
+  if (stream->PendingBytes() <= 0) return false;
+  const intptr_t count = stream->ReadUnsigned<intptr_t>();
+  if (count < 0 || count > stream->PendingBytes()) return false;
+  out->clear();
+  out->reserve(static_cast<size_t>(count));
+  for (intptr_t i = 0; i < count; i++) {
+    if (stream->PendingBytes() <= 0) return false;
+    out->push_back(stream->ReadUnsigned<uintptr_t>());
+  }
+  return true;
+}
+
+void WriteIndexVector(BaseWriteStream* stream,
+                      const std::vector<uintptr_t>& values) {
+  stream->WriteUnsigned<intptr_t>(static_cast<intptr_t>(values.size()));
+  for (uintptr_t v : values) {
+    stream->WriteUnsigned<uintptr_t>(v);
+  }
+}
+
+}  // namespace
+
+bool Sha256Hash::ReadFromStream(ReadStream* stream) {
+  return ReadString(stream, &value_);
+}
+
+void Sha256Hash::WriteToStream(BaseWriteStream* stream) const {
+  WriteString(stream, value_);
+}
+
+std::unique_ptr<ObjectPoolLinkInfo> ObjectPoolLinkInfo::ReadFromStream(
+    ReadStream* stream) {
+  if (stream->PendingBytes() <= 0) return nullptr;
+  const intptr_t count = stream->ReadUnsigned<intptr_t>();
+  // Each record costs at least four bytes (two empty strings, two empty
+  // vectors), so anything past that is a malformed count and not a big file.
+  // Bounding before reserving matters: the check inside ReadStream is an
+  // ASSERT, compiled out of release, and an unbounded count reaches reserve().
+  if (count < 0 || count > stream->PendingBytes()) return nullptr;
+
+  std::vector<CodeInfo> codes;
+  codes.reserve(static_cast<size_t>(count));
+  for (intptr_t i = 0; i < count; i++) {
+    CodeInfo info;
+    if (!ReadString(stream, &info.self_hash_)) return nullptr;
+    if (!ReadString(stream, &info.op_subgraph_hash_)) return nullptr;
+    if (!ReadIndexVector(stream, &info.self_pp_indices_)) return nullptr;
+    if (!ReadIndexVector(stream, &info.subgraph_pp_indices_)) return nullptr;
+    codes.push_back(std::move(info));
+  }
+
+  std::vector<uintptr_t> indices;
+  if (!ReadIndexVector(stream, &indices)) return nullptr;
+
+  if (stream->PendingBytes() <= 0) return nullptr;
+  const intptr_t num_pool_entries = stream->ReadUnsigned<intptr_t>();
+  if (num_pool_entries < 0) return nullptr;
+
+  return std::unique_ptr<ObjectPoolLinkInfo>(new ObjectPoolLinkInfo(
+      std::move(codes), std::move(indices), num_pool_entries));
+}
+
+void ObjectPoolLinkInfo::WriteToStream(BaseWriteStream* stream) const {
+  stream->WriteUnsigned<intptr_t>(static_cast<intptr_t>(codes_.size()));
+  for (const CodeInfo& info : codes_) {
+    WriteString(stream, info.self_hash_);
+    WriteString(stream, info.op_subgraph_hash_);
+    WriteIndexVector(stream, info.self_pp_indices_);
+    WriteIndexVector(stream, info.subgraph_pp_indices_);
+  }
+  WriteIndexVector(stream, indices_);
+  // Trailing, like the class and field tables' sizes.
+  stream->WriteUnsigned<intptr_t>(num_pool_entries_);
+}
+
 void DispatchTableLinkInfo::WriteToStream(BaseWriteStream* stream) const {
   stream->WriteUnsigned<intptr_t>(static_cast<intptr_t>(selectors_.size()));
   for (const SelectorRowInfo& row : selectors_) {
