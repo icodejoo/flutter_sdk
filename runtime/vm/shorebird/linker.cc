@@ -26,6 +26,7 @@
 namespace dart {
 
 DECLARE_FLAG(charp, print_dd_resolution_to);
+DECLARE_FLAG(bool, print_shorebird_info);
 
 // Their binary allocates 0x88 = 136 bytes in shared() via malloc(1, 0x88).
 // A size match is weak evidence (same-width substitutions pass), but it is
@@ -68,6 +69,71 @@ void ShorebirdLinker::InitializeWithClassTableLinkInfo(
   patch_class_table_ = std::move(patch);
   // Set the flag byte (strb w8,[x0,#0x80] at 0x10019995c in their binary).
   initialized_flag_ = 1;
+
+  // Theirs does the whole link here rather than deferring it -- the report is
+  // printed from inside this function, before it returns.
+  MappingCounts counts;
+  LinkClassTables(&counts);
+}
+
+// The link-results producer, from the first half of
+// InitializeWithClassTableLinkInfo.
+//
+//   0x100199a88  groupBy(base->classes(),  &ClassInfo::hash)
+//   0x100199a94  groupBy(patch->classes(), &ClassInfo::hash)
+//   0x10019aa70  groupBy reads the string at +0x20 -- class_hash_, not the name
+//                at +0x08 -- and strides 0x38 = sizeof(ClassInfo)
+//   0x100199acc  walk the patch map's nodes
+//   0x100199ad4  cmp #0x38: skip unless the patch group holds exactly one
+//   0x100199b40  look the same key up in the base map
+//   0x100199dd4  cmp #1 after dividing by 56: skip unless the base group does too
+//   0x100199de0  copy the base ClassInfo to +0x00 and the patch one to +0x38,
+//                which is the LinkedValue<ClassInfo> layout the stages read
+//
+// A hash naming more than one class on either side is ambiguous and pairs
+// nothing, which is what the two size checks are for.
+std::vector<ShorebirdLinker::ClassIdPair>
+ShorebirdLinker::ComputeClassTableLinkResults(const ClassTableLinkInfo& base,
+                                              const ClassTableLinkInfo& patch) {
+  const auto key = [](const ClassInfo& info) { return info.hash; };
+  const auto base_groups = GroupBy<ClassInfo>(base.classes(), key);
+  const auto patch_groups = GroupBy<ClassInfo>(patch.classes(), key);
+
+  std::vector<ClassIdPair> link_results;
+  for (const auto& entry : patch_groups) {
+    if (entry.second.size() != 1) continue;
+    const auto found = base_groups.find(entry.first);
+    if (found == base_groups.end() || found->second.size() != 1) continue;
+    link_results.push_back(
+        ClassIdPair{found->second[0].cid, entry.second[0].cid});
+  }
+  return link_results;
+}
+
+std::vector<intptr_t> ShorebirdLinker::LinkClassTables(
+    MappingCounts* counts) const {
+  ASSERT(counts != nullptr);
+  if (base_class_table_ == nullptr || patch_class_table_ == nullptr) {
+    return std::vector<intptr_t>();
+  }
+
+  const std::vector<ClassIdPair> link_results =
+      ComputeClassTableLinkResults(*base_class_table_, *patch_class_table_);
+  std::vector<intptr_t> mapping = ComputeClassTableMapping(
+      link_results, patch_class_table_->num_cids(), counts);
+
+  if (FLAG_print_shorebird_info) {
+    // Their four lines and their exact wording, printed in this order at
+    // 0x10019a780..0x10019a7c0.
+    OS::Print("Link Results %zu\n", static_cast<size_t>(counts->link_results));
+    OS::Print("Mappings from Link Results %zu\n",
+              static_cast<size_t>(counts->from_link_results));
+    OS::Print("Mappings from Pair Constraints %zu\n",
+              static_cast<size_t>(counts->from_pair_constraints));
+    OS::Print("Mappings from Backfill %zu\n",
+              static_cast<size_t>(counts->from_backfill));
+  }
+  return mapping;
 }
 
 // Shorebird's class table mapper, transcribed from
