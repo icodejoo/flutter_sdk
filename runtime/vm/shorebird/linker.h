@@ -21,6 +21,68 @@ namespace dart {
 // readers' signatures only need the declaration and the include could change.
 class ReadStream;
 
+// Their `dart::ObjectPoolMappingsAggregator`, which decides which base pool
+// index each patch pool index maps to when the evidence is ambiguous.
+//
+// GetBestMapping has no symbol of its own -- it is fully inlined, exactly
+// once, into ShorebirdLinker::InitializeWithObjectPoolLinkInfo. The eight nm
+// hits for the name are std::sort's outlined internals, whose mangled names
+// contain `GetBestMapping(unsigned long)::'lambda'(...)` because the
+// comparator is a local class of that member function. Grepping the raw table
+// for the method itself returns nothing. The name and the parameter type are
+// all the symbol table gives; the body below is disassembled.
+//
+// Layout, proven by the inlined constructor at 0x10019be10-0x10019be28, which
+// zero-initialises exactly 64 contiguous bytes:
+//
+//   +0x00, 40B  unordered_map<uword, unordered_map<uword, double>> votes_
+//   +0x28, 24B  vector<uword>                                      used_
+//
+// `used_` is a vector rather than a set: 8-byte stride, a 4x-unrolled *linear*
+// search, and a push_back with a capacity check (0x10019d278-0x10019d382). A
+// set would not disassemble that way.
+//
+// The member names are inferred -- nothing in gen_snapshot names them, and the
+// mapper types are absent from the engine dSYM (ShorebirdLinker has 0 symbols
+// and 0 DWARF hits there), so the trick that recovered link_info.h's field
+// names does not reach here. What is proven is that the 64 bytes are one
+// contiguous zero-initialised block, which is why there are exactly two.
+class ObjectPoolMappingsAggregator {
+ public:
+  // votes_[patch_index][base_index] += weight.
+  //
+  // Read off 0x10019ca3c-0x10019ca58: an emplace into the outer map, `add x0,
+  // x0, #0x18` to reach the node's value, an emplace into the inner map, then
+  // ldr/fadd/str against the inner node's double at +0x18.
+  //
+  // ⚠️ The method's real name is unrecoverable: it is inlined into the caller
+  // and produces no symbol. Only GetBestMapping is named, and only because its
+  // lambda leaked through the sort templates. This name is ours.
+  void AddVote(uintptr_t patch_index, uintptr_t base_index, double weight);
+
+  // Returns the base pool index this patch index should map to, or -1.
+  //
+  // The candidate list is sorted by descending score; ties go to the candidate
+  // whose index equals the key, i.e. the identity mapping. The first candidate
+  // not already handed out wins, and is recorded so that no base index is ever
+  // returned twice -- `used_` is never cleared between calls, so injectivity
+  // is global across the whole link, not per call.
+  intptr_t GetBestMapping(uintptr_t patch_index);
+
+  // Returned when every candidate has already been taken, or there were none.
+  // Their `mov x19, #-1` at 0x10019d340, checked by the caller's `cmn x19,
+  // #0x1` at 0x10019d378. The signedness of the return is inferred from those
+  // two instructions; the Itanium ABI does not encode return types.
+  static constexpr intptr_t kNoMapping = -1;
+
+  // For tests: how many distinct base indices have been handed out.
+  intptr_t used_count() const { return static_cast<intptr_t>(used_.size()); }
+
+ private:
+  std::unordered_map<uintptr_t, std::unordered_map<uintptr_t, double>> votes_;
+  std::vector<uintptr_t> used_;
+};
+
 // ShorebirdLinker is the central aggregation point for all link-info
 // structures produced by a base snapshot and consumed by a patch link.
 // It is a function-local static singleton (not a global) — `shared()` uses
@@ -202,17 +264,51 @@ class ShorebirdLinker {
 
   // The object pool's link results.
   //
-  // Decoded the same way as the class table's, from the first half of
-  // InitializeWithObjectPoolLinkInfo: both sides are grouped by CodeInfo's
-  // op_subgraph_hash_ (0x10019bdc4 strides 0x60 = sizeof(CodeInfo) and reads
-  // the string at +0x18, not self_hash_ at +0x00), a group is usable only when
-  // it holds exactly one code object, and each surviving pair contributes the
-  // element-wise pairing of the two sides' pool-index vectors, deduplicated.
+  // Decoded from the first half of InitializeWithObjectPoolLinkInfo
+  // (0x10019bd8c, 8184 bytes). Unlike the class table's producer, this one does
+  // not pair groups directly: it accumulates weighted votes and then resolves
+  // each patch index with ObjectPoolMappingsAggregator::GetBestMapping.
   //
-  // ⚠️ The fixture cannot say WHICH index vector: self_pp_indices_,
-  // subgraph_pp_indices_ and their union all yield the same 1121 pairs on it.
-  // self_pp_indices_ is used because it is the code's own pool references;
-  // that choice is unverified and this comment is the record of it.
+  // Their loop, at the addresses that pin each step:
+  //
+  //   for each (subgraph_hash, patch_codes) in groupBy(patch, op_subgraph_hash_)
+  //     base_buffer = groupBy(base, op_subgraph_hash_)[subgraph_hash]
+  //     use_self_pp = false                              // 0x10019c4d4
+  //     for each pC in patch_codes:                      // 0x10019c4f0
+  //       if base_buffer.empty():                        // 0x10019c50c
+  //         base_buffer += groupBy(base, self_hash_)[pC.self_hash_]
+  //         use_self_pp = true                           // 0x10019c688, sticky
+  //       off = use_self_pp ? self_pp_indices_ : subgraph_pp_indices_
+  //       w = 1.0 / (base_buffer.size() + patch_codes.size())     // 0x10019c854
+  //       for each bC in base_buffer:                    // 0x10019c878
+  //         for i in [0, pIdx.size()):                   // 0x10019c8c8
+  //           votes_[pIdx[i]][bIdx[i]] += w              // 0x10019ca50
+  //
+  // Then GetBestMapping is called once per distinct patch index, in ascending
+  // order (their std::set<uword> at 0x10019c6d8), which is what makes the
+  // greedy selection deterministic.
+  //
+  // ⚠️ THREE THINGS THIS DOES NOT COPY, each deliberate:
+  //
+  // 1. There is no "group holds exactly one code object" filter. An earlier
+  //    version of this function had one, and it was wrong: every encoding such
+  //    a test could take was enumerated against the whole function and none is
+  //    present (a cmp against #0x60, an iterator bump compared to the end, an
+  //    asr #5 division followed by cmp #1, or a cmp #0x1 on a precomputed size
+  //    -- the single cmp #0x1 in the function is a loop-trip clamp on an index
+  //    vector). Ambiguous groups are kept and voted on.
+  //
+  // 2. Their inner loop bound is max(patch_indices.size(), 1) and it indexes
+  //    BOTH vectors (0x10019c828-0x10019c834, 0x10019c8c8), which reads out of
+  //    bounds when the base vector is shorter or the patch vector is empty. In
+  //    practice the two are parallel, so the bug is latent. We bound by the
+  //    shorter of the two. Reproducing an out-of-bounds read to stay faithful
+  //    would be trading a real memory bug for a fidelity we cannot even
+  //    observe.
+  //
+  // 3. Their comparator captures the key by reference; ours takes it by value.
+  //    The double load at 0x10019f22c-0x10019f230 proves the capture mode, but
+  //    it has no observable consequence.
   static std::vector<PoolIndexPair> ComputeObjectPoolLinkResults(
       const ObjectPoolLinkInfo& base,
       const ObjectPoolLinkInfo& patch);

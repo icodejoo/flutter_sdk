@@ -4,6 +4,7 @@
 
 #include "vm/shorebird/linker.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -363,33 +364,138 @@ void ShorebirdLinker::InitializeWithObjectPoolLinkInfo(
   LinkObjectPools(&counts);
 }
 
+void ObjectPoolMappingsAggregator::AddVote(uintptr_t patch_index,
+                                           uintptr_t base_index,
+                                           double weight) {
+  votes_[patch_index][base_index] += weight;
+}
+
+intptr_t ObjectPoolMappingsAggregator::GetBestMapping(uintptr_t patch_index) {
+  // operator[], not find. Their 0x10019ccc8 allocates a 64-byte node and
+  // 0x10019ccec sets the inner map's max_load_factor, so a key that never
+  // received a vote is default-inserted rather than missed.
+  const std::unordered_map<uintptr_t, double>& candidates = votes_[patch_index];
+
+  // A copy, then flattened -- their 0x10019ce88..0x10019d1fc copies the inner
+  // map before range-constructing the vector from it. The copy matters only
+  // when two candidates tie on score and neither is the identity: std::sort is
+  // not stable, so the surviving order depends on the copy's bucket layout.
+  // Nothing here may call reserve() on that copy, for the same reason the dd
+  // identity dump may not: the bucket-width history is the order.
+  std::vector<std::pair<uintptr_t, double>> sorted(candidates.begin(),
+                                                   candidates.end());
+
+  // 0x10019f208-0x10019f238. The `a == b` short-circuit is theirs, not a
+  // compiler artefact -- it is what makes the relation irreflexive.
+  std::sort(sorted.begin(), sorted.end(),
+            [patch_index](const std::pair<uintptr_t, double>& a,
+                          const std::pair<uintptr_t, double>& b) {
+              if (a == b) return false;
+              if (a.second != b.second) return a.second > b.second;
+              return a.first == patch_index;
+            });
+
+  for (const auto& candidate : sorted) {
+    if (std::find(used_.begin(), used_.end(), candidate.first) != used_.end()) {
+      continue;
+    }
+    used_.push_back(candidate.first);
+    return static_cast<intptr_t>(candidate.first);
+  }
+  return kNoMapping;
+}
+
 std::vector<ShorebirdLinker::PoolIndexPair>
 ShorebirdLinker::ComputeObjectPoolLinkResults(const ObjectPoolLinkInfo& base,
                                               const ObjectPoolLinkInfo& patch) {
-  const auto key = [](const CodeInfo& info) { return info.op_subgraph_hash_; };
-  const auto base_groups = GroupBy<CodeInfo>(base.codes(), key);
-  const auto patch_groups = GroupBy<CodeInfo>(patch.codes(), key);
+  const auto subgraph_key = [](const CodeInfo& info) {
+    return info.op_subgraph_hash_;
+  };
+  const auto self_key = [](const CodeInfo& info) { return info.self_hash_; };
 
-  // Deduplicated, and ordered, because two code objects can reference the same
-  // pool slot and their count is of distinct pairs.
-  std::set<std::pair<intptr_t, intptr_t>> seen;
-  for (const auto& entry : patch_groups) {
-    if (entry.second.size() != 1) continue;
-    const auto found = base_groups.find(entry.first);
-    if (found == base_groups.end() || found->second.size() != 1) continue;
+  // Three of their four groupBy maps. The fourth, groupBy(patch, self_hash_)
+  // at 0x10019bf1c, is built and never read in their binary; it is not built
+  // here, because carrying dead work for fidelity's sake buys nothing and
+  // invites a reader to hunt for the call site that does not exist.
+  const auto base_subgraph_groups =
+      GroupBy<CodeInfo>(base.codes(), subgraph_key);
+  const auto base_self_groups = GroupBy<CodeInfo>(base.codes(), self_key);
+  const auto patch_subgraph_groups =
+      GroupBy<CodeInfo>(patch.codes(), subgraph_key);
 
-    const std::vector<uintptr_t>& b = found->second[0].self_pp_indices_;
-    const std::vector<uintptr_t>& p = entry.second[0].self_pp_indices_;
-    const size_t n = b.size() < p.size() ? b.size() : p.size();
-    for (size_t i = 0; i < n; i++) {
-      seen.insert({static_cast<intptr_t>(b[i]), static_cast<intptr_t>(p[i])});
+  ObjectPoolMappingsAggregator aggregator;
+
+  // Ascending, and distinct: GetBestMapping runs once per patch index in this
+  // order (their std::set<uword> at 0x10019c6d8, drained at 0x10019cc30).
+  // The ordering is what makes the greedy deterministic, so this must not
+  // become an unordered_set.
+  std::set<uintptr_t> patch_keys;
+
+  for (const auto& entry : patch_subgraph_groups) {
+    const std::vector<CodeInfo>& patch_group = entry.second;
+
+    // operator[] semantics: a subgraph hash the base does not have yields an
+    // empty buffer, not a miss. That empty buffer is precisely what arms the
+    // self_hash_ fallback below.
+    std::vector<CodeInfo> base_buffer;
+    const auto found = base_subgraph_groups.find(entry.first);
+    if (found != base_subgraph_groups.end()) {
+      base_buffer = found->second;
+    }
+
+    // Sticky for the rest of the group, and that is not a guess: the only
+    // write of 0 is at 0x10019c4d4, which sits above the inner loop, and the
+    // inner-loop back edge 0x10019c4f8 -> 0x10019c50c bypasses it. Once the
+    // fallback fires for one CodeInfo, every later CodeInfo in the same
+    // subgraph group also reads self_pp_indices_, even though the buffer is no
+    // longer empty.
+    bool use_self_pp = false;
+
+    for (const CodeInfo& patch_code : patch_group) {
+      if (base_buffer.empty()) {
+        const auto fallback = base_self_groups.find(patch_code.self_hash_);
+        if (fallback != base_self_groups.end()) {
+          base_buffer.insert(base_buffer.end(), fallback->second.begin(),
+                             fallback->second.end());
+        }
+        use_self_pp = true;
+      }
+
+      const std::vector<uintptr_t>& patch_indices =
+          use_self_pp ? patch_code.self_pp_indices_
+                      : patch_code.subgraph_pp_indices_;
+      for (uintptr_t index : patch_indices) {
+        patch_keys.insert(index);
+      }
+
+      // Recomputed per patch CodeInfo, because the fallback above can grow the
+      // base buffer mid-group. Both addends are CodeInfo record counts: their
+      // 0x10019c840 divides by 0x60 and 0x10019c84c reloads a slot written by
+      // another /0x60 division. The index-vector count six instructions away
+      // lands in a different register and never reaches the fdiv.
+      const double weight =
+          1.0 / static_cast<double>(base_buffer.size() + patch_group.size());
+
+      for (const CodeInfo& base_code : base_buffer) {
+        const std::vector<uintptr_t>& base_indices =
+            use_self_pp ? base_code.self_pp_indices_
+                        : base_code.subgraph_pp_indices_;
+        const size_t n = base_indices.size() < patch_indices.size()
+                             ? base_indices.size()
+                             : patch_indices.size();
+        for (size_t i = 0; i < n; i++) {
+          aggregator.AddVote(patch_indices[i], base_indices[i], weight);
+        }
+      }
     }
   }
 
   std::vector<PoolIndexPair> link_results;
-  link_results.reserve(seen.size());
-  for (const auto& pair : seen) {
-    link_results.push_back(PoolIndexPair{pair.first, pair.second});
+  for (uintptr_t patch_index : patch_keys) {
+    const intptr_t base_index = aggregator.GetBestMapping(patch_index);
+    if (base_index == ObjectPoolMappingsAggregator::kNoMapping) continue;
+    link_results.push_back(
+        PoolIndexPair{base_index, static_cast<intptr_t>(patch_index)});
   }
   return link_results;
 }
