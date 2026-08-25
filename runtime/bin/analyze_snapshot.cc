@@ -26,7 +26,8 @@ namespace bin {
   V(help, help)                                                                \
   V(sdk_version, sdk_version)                                                  \
   V(shorebird, shorebird_mode)                                                 \
-  V(dump_class_table, dump_class_table)
+  V(dump_class_table, dump_class_table)                                        \
+  V(dump_blobs, dump_blobs)
 
 #define STRING_OPTION_DEFINITION(flag, variable)                               \
   static const char* variable = nullptr;                                       \
@@ -75,6 +76,9 @@ static void PrintUsage() {
 // least declared, and this one is help text with nothing behind it.
 "--no_pp_hash                                                                \n"
 "  Ignore PP offsets when computing subgraph hashes.                         \n"
+"--dump_blobs                                                                \n"
+"  Dump the four snapshot regions as a single concatenated blob.             \n"
+"  Used by Shorebird's patch tool for avoiding Mach-O/ELF differences.       \n"
 "--dump_class_table                                                          \n"
 "  Dump the class table as JSON for debugging.                               \n"
 // Shorebird lists four more flags at this point, in this order:
@@ -271,7 +275,9 @@ int RunAnalyzer(int argc, char** argv) {
   intptr_t out_len = 0;
 
   Dart_EnterScope();
-  if (dump_class_table) {
+  if (dump_blobs) {
+    Dart_DumpBlobs(info, &out, &out_len);
+  } else if (dump_class_table) {
     Dart_DumpClassTableAsJson(info, &out, &out_len);
   } else if (shorebird_mode) {
     Dart_DumpSnapshotInformationShorebirdAsJson(info, &out, &out_len);

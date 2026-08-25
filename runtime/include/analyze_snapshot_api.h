@@ -38,6 +38,12 @@ void Dart_DumpClassTableAsJson(const Dart_SnapshotAnalyzerInformation& info,
                                char** out,
                                intptr_t* out_len);
 
+// flutter_hot_patcher: Shorebird's --dump_blobs. The four regions concatenated
+// at the lengths the VM knows, not the ELF section sizes.
+void Dart_DumpBlobs(const Dart_SnapshotAnalyzerInformation& info,
+                    char** out,
+                    intptr_t* out_len);
+
 }  // namespace snapshot_analyzer
 }  // namespace dart
 
