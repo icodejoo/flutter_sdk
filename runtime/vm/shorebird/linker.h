@@ -194,6 +194,38 @@ class ShorebirdLinker {
   // by printing their four report lines. Returns mapping[patch_cid].
   std::vector<intptr_t> LinkClassTables(MappingCounts* counts) const;
 
+  // Stores the object-pool link info (base + patch) and links them, the way
+  // InitializeWithClassTableLinkInfo does for classes.
+  void InitializeWithObjectPoolLinkInfo(
+      std::unique_ptr<ObjectPoolLinkInfo> base,
+      std::unique_ptr<ObjectPoolLinkInfo> patch);
+
+  // The object pool's link results.
+  //
+  // Decoded the same way as the class table's, from the first half of
+  // InitializeWithObjectPoolLinkInfo: both sides are grouped by CodeInfo's
+  // op_subgraph_hash_ (0x10019bdc4 strides 0x60 = sizeof(CodeInfo) and reads
+  // the string at +0x18, not self_hash_ at +0x00), a group is usable only when
+  // it holds exactly one code object, and each surviving pair contributes the
+  // element-wise pairing of the two sides' pool-index vectors, deduplicated.
+  //
+  // ⚠️ The fixture cannot say WHICH index vector: self_pp_indices_,
+  // subgraph_pp_indices_ and their union all yield the same 1121 pairs on it.
+  // self_pp_indices_ is used because it is the code's own pool references;
+  // that choice is unverified and this comment is the record of it.
+  static std::vector<PoolIndexPair> ComputeObjectPoolLinkResults(
+      const ObjectPoolLinkInfo& base,
+      const ObjectPoolLinkInfo& patch);
+
+  std::vector<intptr_t> LinkObjectPools(MappingCounts* counts) const;
+
+  const ObjectPoolLinkInfo* base_object_pool() const {
+    return base_object_pool_.get();
+  }
+  const ObjectPoolLinkInfo* patch_object_pool() const {
+    return patch_object_pool_.get();
+  }
+
   // Accessors for tests and diagnostics. Return raw pointers — ownership stays
   // with the linker.
   const ClassTableLinkInfo* base_class_table() const {
@@ -229,7 +261,8 @@ class ShorebirdLinker {
   // +0x18 / +0x20: ObjectPoolLinkInfo — OUT OF SCOPE (fully private subsystem,
   // no output flag to produce a fixture). The 16 bytes are reserved so FT/DT
   // land at the correct offsets.
-  uint8_t object_pool_reserved_[16];
+  std::unique_ptr<ObjectPoolLinkInfo> base_object_pool_;   // +0x18
+  std::unique_ptr<ObjectPoolLinkInfo> patch_object_pool_;  // +0x20
 
   // +0x28: 8-byte gap. Same situation as gap0_.
   uint8_t gap1_[8];
@@ -323,6 +356,11 @@ std::unique_ptr<ClassTableLinkInfo> ReadClassTableLinkInfo(ReadStream* stream,
 // object and sets *ok=false on a null path, an unreadable or empty file, or
 // malformed content. Never returns null.
 std::unique_ptr<ClassTableLinkInfo> ReadClassTableLinkInfo(const char* path,
+                                                           bool* ok = nullptr);
+
+// Reads the file produced by --print_object_pool_link_info_to, i.e. what
+// --base_op_link_data and --patch_op_link_data name.
+std::unique_ptr<ObjectPoolLinkInfo> ReadObjectPoolLinkInfo(const char* path,
                                                            bool* ok = nullptr);
 
 // count:u, { id:u, name:str, hash:str } * count, max_field_id:u

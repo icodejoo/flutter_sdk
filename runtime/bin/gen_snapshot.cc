@@ -124,6 +124,8 @@ static const char* const kSnapshotKindNames[] = {
   V(patch_ct_link_data, patch_ct_link_data_filename)                           \
   V(base_ft_link_data, base_ft_link_data_filename)                             \
   V(base_dt_link_data, base_dt_link_data_filename)                             \
+  V(base_op_link_data, base_op_link_data_filename)                             \
+  V(patch_op_link_data, patch_op_link_data_filename)                           \
   V(dd_slot_mapping, dd_slot_mapping_filename)
 
 #define BOOL_OPTIONS_LIST(V)                                                   \
@@ -698,6 +700,38 @@ static void InitializeShorebirdLinkData() {
       exit(kErrorExitCode);
     }
     dart::ShorebirdLinker::shared()->InitializeWithClassTableLinkInfo(
+        std::move(base), std::move(patch));
+  }
+
+  // Same pairing rule and the same wording as the class table's, which is
+  // theirs verbatim: their binary carries
+  // "Error: --base_op_link_data must be used with --patch_op_link_data."
+  if ((base_op_link_data_filename == nullptr) !=
+      (patch_op_link_data_filename == nullptr)) {
+    Syslog::PrintErr(
+        "Error: --base_op_link_data must be used with"
+        " --patch_op_link_data.\n\n");
+    exit(kErrorExitCode);
+  }
+
+  if (base_op_link_data_filename != nullptr) {
+    bool base_ok = false;
+    bool patch_ok = false;
+    auto base =
+        dart::ReadObjectPoolLinkInfo(base_op_link_data_filename, &base_ok);
+    auto patch =
+        dart::ReadObjectPoolLinkInfo(patch_op_link_data_filename, &patch_ok);
+    if (!base_ok) {
+      Syslog::PrintErr("Error: could not read --base_op_link_data=%s\n\n",
+                       base_op_link_data_filename);
+      exit(kErrorExitCode);
+    }
+    if (!patch_ok) {
+      Syslog::PrintErr("Error: could not read --patch_op_link_data=%s\n\n",
+                       patch_op_link_data_filename);
+      exit(kErrorExitCode);
+    }
+    dart::ShorebirdLinker::shared()->InitializeWithObjectPoolLinkInfo(
         std::move(base), std::move(patch));
   }
 
