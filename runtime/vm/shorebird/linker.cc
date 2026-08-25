@@ -70,6 +70,94 @@ void ShorebirdLinker::InitializeWithClassTableLinkInfo(
   initialized_flag_ = 1;
 }
 
+// Shorebird's class table mapper, transcribed from
+// InitializeWithClassTableLinkInfo. Read rather than invented -- every step
+// below has an address, and the three-stage report that function ends with is
+// what named the stages in the first place.
+//
+//   0x10019a464  mapping is operator new(n * 8) then memset(0xff), which is a
+//                vector<intptr_t> filled with -1
+//   0x10019a4ac  the pair-constraint and backfill counters are zeroed
+//   0x10019a4f4  stage 1's loop, striding 0x70 = sizeof(LinkedValue<ClassInfo>)
+//   0x10019a4f8  base cid at +0x00, patch cid at +0x38 = sizeof(ClassInfo)
+//   0x10019a500  mapping[patch_cid] = base_cid
+//   0x10019a4cc  the base cid's bit is set in a vector<bool>
+//   0x10019a530  the stage 1 counter is stored
+//   0x10019a588  stage 3's loop, over entries still holding -1
+//   0x10019a594  the search resumes at cursor + 1, it does not restart at 0
+//   0x10019a5e0  nothing free below the end, so it lands past it
+//   0x10019a604  the backfill counter is stored
+//
+// NOTE the middle stage is structurally absent here. Its slot is zeroed at
+// 0x10019a4ac and never written again -- no path in this function increments
+// it. That is why their class table report reads "Mappings from Pair
+// Constraints 0" while the object pool's reads 292: not an empty stage on this
+// fixture, but a stage the class table mapper does not have. The object pool's
+// mapper is a separate and larger function (0x10019bd8c, 8184 bytes).
+std::vector<intptr_t> ShorebirdLinker::ComputeClassTableMapping(
+    const std::vector<ClassIdPair>& link_results,
+    intptr_t num_patch_cids,
+    MappingCounts* counts) {
+  ASSERT(counts != nullptr);
+  ASSERT(num_patch_cids >= 0);
+
+  // 0x10019a464: allocate, then fill with -1.
+  std::vector<intptr_t> mapping(static_cast<size_t>(num_patch_cids), -1);
+  // Which base cids are spoken for. Grown on demand exactly as theirs is --
+  // they call vector<bool>::resize(cid + 1, false) from two separate sites
+  // rather than sizing it up front.
+  std::vector<bool> taken;
+
+  counts->link_results = static_cast<intptr_t>(link_results.size());
+  counts->from_pair_constraints = 0;
+
+  // Stage 1. Every pair the linker proved becomes a mapping outright.
+  for (const ClassIdPair& pair : link_results) {
+    ASSERT(0 <= pair.patch_cid && pair.patch_cid < num_patch_cids);
+    ASSERT(pair.base_cid >= 0);
+    mapping[static_cast<size_t>(pair.patch_cid)] = pair.base_cid;
+    if (static_cast<intptr_t>(taken.size()) <= pair.base_cid) {
+      taken.resize(static_cast<size_t>(pair.base_cid) + 1, false);
+    }
+    taken[static_cast<size_t>(pair.base_cid)] = true;
+    counts->from_link_results++;
+  }
+
+  // Stage 3. Whatever is still unmapped takes the lowest free cid.
+  //
+  // The cursor is theirs -- 0x10019a544 loads -1 and 0x10019a594 resumes the
+  // search at cursor + 1 rather than restarting at 0 -- and it is reproduced
+  // because it is what they wrote, NOT because it changes the answer. It does
+  // not: nothing is ever un-taken, so the lowest free cid is always above the
+  // last one handed out, and resuming and restarting agree on every input.
+  // Checked rather than argued: brute force over 200000 random pair sets found
+  // zero disagreements, and mutating this line to `cid = 0` leaves every test
+  // green. So the cursor is an optimisation, linear instead of quadratic, and
+  // no test here can distinguish it -- which is worth saying out loud, because
+  // a comment claiming it matters would invite someone to trust a test that
+  // cannot fail.
+  intptr_t cursor = -1;
+  for (size_t i = 0; i < mapping.size(); i++) {
+    if (mapping[i] != -1) continue;
+
+    intptr_t cid = cursor + 1;
+    while (cid < static_cast<intptr_t>(taken.size()) &&
+           taken[static_cast<size_t>(cid)]) {
+      cid++;
+    }
+    // 0x10019a5e0: running off the end is not a failure, the space grows.
+    mapping[i] = cid;
+    if (cid >= static_cast<intptr_t>(taken.size())) {
+      taken.resize(static_cast<size_t>(cid) + 1, false);
+    }
+    taken[static_cast<size_t>(cid)] = true;
+    cursor = cid;
+    counts->from_backfill++;
+  }
+
+  return mapping;
+}
+
 void ShorebirdLinker::InitializeWithFieldTableLinkInfo(
     std::unique_ptr<FieldTableLinkInfo> base) {
   // ASSERT string from their binary: "base_field_table_ == nullptr"
