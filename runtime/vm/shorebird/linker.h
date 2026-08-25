@@ -102,6 +102,36 @@ class ShorebirdLinker {
   // Called at the end of ResolveDDSlots, so the file reflects the last pass.
   void PrintDDResolutionIfRequested(Thread* thread, Zone* zone);
 
+  // Shorebird's class table mapper, decoded from
+  // InitializeWithClassTableLinkInfo at 0x10019a448..0x10019a608. See the
+  // definition for how each step was read; the counters it fills are the four
+  // their report prints.
+  //
+  // A link result pairs a base class with a patch class. Their container is
+  // `vector<LinkedValue<ClassInfo>>`, where LinkedValue<T> holds a base T then
+  // a patch T -- established by the element size their own vector::size()
+  // division reveals: 112 bytes against sizeof(ClassInfo) == 56, and 16 bytes
+  // against sizeof(uword) on the object pool side.
+  struct ClassIdPair {
+    intptr_t base_cid;
+    intptr_t patch_cid;
+  };
+
+  struct MappingCounts {
+    intptr_t link_results = 0;
+    intptr_t from_link_results = 0;
+    intptr_t from_pair_constraints = 0;
+    intptr_t from_backfill = 0;
+  };
+
+  // Returns mapping[patch_cid] -> base_cid for every patch cid below
+  // `num_patch_cids`. Static and free of linker state, so it can be tested
+  // directly against the numbers their own report prints.
+  static std::vector<intptr_t> ComputeClassTableMapping(
+      const std::vector<ClassIdPair>& link_results,
+      intptr_t num_patch_cids,
+      MappingCounts* counts);
+
   // Accessors for tests and diagnostics. Return raw pointers — ownership stays
   // with the linker.
   const ClassTableLinkInfo* base_class_table() const {

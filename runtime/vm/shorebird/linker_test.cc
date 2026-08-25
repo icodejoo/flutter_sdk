@@ -375,4 +375,109 @@ VM_UNIT_TEST_CASE(ReadClassTableLinkInfo_AbsurdCountIsRejected) {
   remove(path);
 }
 
+
+// The class table mapper, against the numbers their own report prints.
+//
+// Their class table pass on the shared fixture reports:
+//   Link Results 606 / Mappings from Link Results 606
+//   Mappings from Pair Constraints 0 / Mappings from Backfill 13
+// and 606 + 0 + 13 == 619, the patch's class count. These tests pin the shape
+// that produces those numbers, and the one branch that is easiest to get wrong.
+
+VM_UNIT_TEST_CASE(ClassTableMapping_EveryPairMapsAndTheRestBackfill) {
+  // Six patch cids, four of them paired. The pairs deliberately claim base cids
+  // out of order and with a gap, so a backfill that just counted upward from
+  // zero would collide with one of them.
+  const std::vector<ShorebirdLinker::ClassIdPair> pairs = {
+      {0, 0}, {1, 1}, {4, 3}, {2, 5},
+  };
+  ShorebirdLinker::MappingCounts counts;
+  const std::vector<intptr_t> mapping =
+      ShorebirdLinker::ComputeClassTableMapping(pairs, 6, &counts);
+
+  EXPECT_EQ(static_cast<intptr_t>(4), counts.link_results);
+  EXPECT_EQ(static_cast<intptr_t>(4), counts.from_link_results);
+  EXPECT_EQ(static_cast<intptr_t>(0), counts.from_pair_constraints);
+  EXPECT_EQ(static_cast<intptr_t>(2), counts.from_backfill);
+  // Like theirs, the three add up to the patch's class count.
+  EXPECT_EQ(static_cast<intptr_t>(6), counts.from_link_results +
+                                          counts.from_pair_constraints +
+                                          counts.from_backfill);
+
+  // The paired ones keep exactly what they were paired with.
+  EXPECT_EQ(static_cast<intptr_t>(0), mapping[0]);
+  EXPECT_EQ(static_cast<intptr_t>(1), mapping[1]);
+  EXPECT_EQ(static_cast<intptr_t>(2), mapping[5]);
+  EXPECT_EQ(static_cast<intptr_t>(4), mapping[3]);
+
+  // 0, 1, 2 and 4 are claimed, so the two unpaired patch cids -- 2 then 4, in
+  // index order -- take 3 and then 5.
+  EXPECT_EQ(static_cast<intptr_t>(3), mapping[2]);
+  EXPECT_EQ(static_cast<intptr_t>(5), mapping[4]);
+
+  // No base cid handed out twice. Asserted rather than assumed: a mapper that
+  // reused one would still satisfy every count above.
+  std::vector<bool> seen;
+  for (intptr_t cid : mapping) {
+    EXPECT(cid >= 0);
+    if (static_cast<intptr_t>(seen.size()) <= cid) seen.resize(cid + 1, false);
+    EXPECT(!seen[cid]);
+    seen[cid] = true;
+  }
+}
+
+// Backfill hands out the lowest free cid, walking patch cids in index order.
+//
+// This was first written as a test of their cursor -- the search resuming at
+// cursor + 1 instead of restarting at 0 -- and named for it. That was wrong:
+// mutating the implementation to restart at 0 left this and every other test
+// green, and brute force over 200000 random pair sets finds the two rules
+// agreeing everywhere. Nothing is ever un-taken, so the lowest free cid is
+// always above the last one assigned. The cursor is an optimisation and no
+// behavioural test can see it. Renamed to what it actually pins.
+VM_UNIT_TEST_CASE(ClassTableMapping_BackfillTakesTheLowestFreeCid) {
+  const std::vector<ShorebirdLinker::ClassIdPair> pairs = {{5, 0}};
+  ShorebirdLinker::MappingCounts counts;
+  const std::vector<intptr_t> mapping =
+      ShorebirdLinker::ComputeClassTableMapping(pairs, 3, &counts);
+
+  EXPECT_EQ(static_cast<intptr_t>(5), mapping[0]);
+  // Patch cids 1 and 2 are unpaired. The cursor starts at -1, so the first
+  // candidate is 0 -- which is free -- and the second is 1.
+  EXPECT_EQ(static_cast<intptr_t>(0), mapping[1]);
+  EXPECT_EQ(static_cast<intptr_t>(1), mapping[2]);
+  EXPECT_EQ(static_cast<intptr_t>(2), counts.from_backfill);
+}
+
+// Their 0x10019a5e0: when nothing below the end is free the cid lands past it
+// and the space grows. A mapper that clamped instead would alias onto a taken
+// cid, so this is checked rather than left to the resize call.
+VM_UNIT_TEST_CASE(ClassTableMapping_BackfillGrowsPastTheEnd) {
+  const std::vector<ShorebirdLinker::ClassIdPair> pairs = {
+      {0, 0}, {1, 1}, {2, 2},
+  };
+  ShorebirdLinker::MappingCounts counts;
+  const std::vector<intptr_t> mapping =
+      ShorebirdLinker::ComputeClassTableMapping(pairs, 5, &counts);
+
+  EXPECT_EQ(static_cast<intptr_t>(3), mapping[3]);
+  EXPECT_EQ(static_cast<intptr_t>(4), mapping[4]);
+  EXPECT_EQ(static_cast<intptr_t>(2), counts.from_backfill);
+}
+
+// No pairs at all: every patch cid backfills, and the identity falls out.
+// A patch in which every class changed is a real case, not a degenerate one.
+VM_UNIT_TEST_CASE(ClassTableMapping_NoPairsBackfillsEverything) {
+  ShorebirdLinker::MappingCounts counts;
+  const std::vector<intptr_t> mapping =
+      ShorebirdLinker::ComputeClassTableMapping({}, 4, &counts);
+
+  EXPECT_EQ(static_cast<intptr_t>(0), counts.link_results);
+  EXPECT_EQ(static_cast<intptr_t>(0), counts.from_link_results);
+  EXPECT_EQ(static_cast<intptr_t>(4), counts.from_backfill);
+  for (intptr_t i = 0; i < 4; i++) {
+    EXPECT_EQ(i, mapping[static_cast<size_t>(i)]);
+  }
+}
+
 }  // namespace dart
