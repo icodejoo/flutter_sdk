@@ -1265,11 +1265,25 @@ void Dart_DumpSnapshotInformationShorebirdAsJson(
     const std::string self_hash =
         ShorebirdSelfHash(entry.payload, entry.size);
     js.PrintProperty("self_hash", self_hash.c_str());
-    // ⚠️ NOT the real subgraph hashes. Those accumulate over the callee walk,
-    // which is unsolved -- see SUBGRAPH_HASHER_RECON.md. The keys are kept so
-    // the schema matches theirs; the values are self_hash and are wrong.
-    js.PrintProperty("subgraph_hash", self_hash.c_str());
-    js.PrintProperty("op_subgraph_hash", self_hash.c_str());
+    // subgraph_hash and op_subgraph_hash are DELIBERATELY ABSENT. They
+    // accumulate over the callee walk, which is unsolved -- see
+    // SUBGRAPH_HASHER_RECON.md -- and they used to be emitted carrying
+    // self_hash, which is wrong.
+    //
+    // Omitting beats emitting a wrong value here, and the reason is a specific
+    // consumer rather than taste. tools/linker.py matches patch functions to
+    // base functions by subgraph_hash and, in its own words, "unmatched
+    // functions are silently excluded". It takes the analyzer binary as a
+    // parameter, so pointing it at this one would have produced a quietly
+    // degraded patch with no error anywhere. A missing key raises KeyError on
+    // the first function instead.
+    //
+    // ⚠️ This is a deliberate divergence from their schema, which does carry
+    // both keys. Rule 3 asks us to reproduce their interface so our output can
+    // be checked against theirs; emitting a field whose value we know to be
+    // wrong imitates the shape while breaking the contract, and buys a
+    // fidelity nothing can observe at the price of a silent failure
+    // downstream. Restore the keys when the walk is implemented, not before.
     
     // PP slot indices
     std::vector<intptr_t> pp_slots = GetSelfPPIndices(entry.payload, entry.size);
