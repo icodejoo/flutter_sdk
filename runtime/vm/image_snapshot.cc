@@ -627,8 +627,13 @@ void ImageWriter::EditObjectPoolAccesses() {
   // Their self-check reports through "Expected:\n" / "Actual:\n" and does not
   // abort; a declined site is not a corrupted one, because the editor only
   // rewrites what it could decode and re-verify.
+  //
+  // The wording is deliberately no longer "left alone": Edit's readback of a
+  // rewritten access can fail too, and such a site was not left alone -- it was
+  // written, and what the decoder reads out of it disagrees with what was
+  // intended. Both cases print their own line above, with the address.
   if (!ok) {
-    OS::PrintErr("Shorebird: some object pool accesses were left alone\n");
+    OS::PrintErr("Shorebird: some object pool accesses did not verify\n");
   }
 #endif  // defined(TARGET_ARCH_ARM64)
 }

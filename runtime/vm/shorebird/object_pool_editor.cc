@@ -485,6 +485,40 @@ bool ObjectPoolEditor::Edit(uword start,
     memcpy(reinterpret_cast<void*>(sequence),
            reinterpret_cast<const void*>(assembler.CodeAddress(0)),
            assembler.CodeSize());
+
+    // Read back what was just written. THIS CHECK IS OURS -- the recon shows a
+    // bare memcpy here, and their standing self-check above only fires when the
+    // index did not change, which is to say it covers exactly the accesses that
+    // were NOT rewritten. Without this the moved ones have no byte-level judge
+    // at all: on the fixture that first exercised them, 592 sites moved and the
+    // only evidence they moved correctly was that the linker's stage counts
+    // matched theirs, which says nothing about the bytes.
+    //
+    // The position is found the way the VM's own readers find it -- step back
+    // over the padding from the end of the footprint -- rather than from
+    // InstructionCountNoPadding. That matters twice over. The counter and the
+    // emitters are known to disagree by one for two operand ranges (see
+    // ObjectPoolEditor_CountFollowsPrepareLargeOffset), so deriving the
+    // position from the counter would turn a known benign divergence into a
+    // false alarm. And it makes this check the exact invariant that matters:
+    // what the editor writes must be what InstructionPattern reads back, which
+    // is the contract SkipBackOverObjectPoolLoadPadding depends on.
+    uword after = sequence + kFootprintBytes;
+    while (after > sequence &&
+           *reinterpret_cast<const uint32_t*>(after - Instr::kInstrSize) ==
+               kNop) {
+      after -= Instr::kInstrSize;
+    }
+    ObjectPoolOp readback = {};
+    if (after == sequence ||
+        !DetectObjectPoolOp(after - Instr::kInstrSize, readback,
+                            /*limit=*/sequence) ||
+        readback.index != new_index || readback.kind != op.kind) {
+      OS::PrintErr("Object pool access at 0x%" Px " was rewritten to index %" Pd
+                   " but reads back as index %" Pd64 " kind %d\n",
+                   pc, new_index, readback.index, readback.kind);
+      ok = false;
+    }
   }
   return ok;
 }
