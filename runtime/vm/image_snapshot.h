@@ -439,7 +439,7 @@ class ImageWriter : public ValueObject {
   void Write(NonStreamingWriteStream* clustered_stream, bool vm);
   // Shorebird: renumber object pool accesses in place before the payload
   // is serialised. See the definition for why it can be a no-op.
-  void EditObjectPoolAccesses();
+  void EditObjectPoolAccesses(bool vm);
   intptr_t data_size() const { return next_data_offset_; }
   intptr_t text_size() const { return next_text_offset_; }
   intptr_t GetTextObjectCount() const;

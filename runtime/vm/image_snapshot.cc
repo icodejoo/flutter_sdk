@@ -15,6 +15,7 @@
 #include "vm/elf.h"
 #include "vm/hash.h"
 #include "vm/hash_map.h"
+#include "vm/dart.h"
 #include "vm/heap/heap.h"
 #include "vm/instructions.h"
 #include "vm/json_writer.h"
@@ -562,7 +563,7 @@ void ImageWriter::Write(NonStreamingWriteStream* clustered_stream, bool vm) {
     }
   }
 
-  EditObjectPoolAccesses();
+  EditObjectPoolAccesses(vm);
 
   WriteBss(vm);
 
@@ -592,11 +593,25 @@ void ImageWriter::Write(NonStreamingWriteStream* clustered_stream, bool vm) {
 // self-check is theirs, and it is the closest thing this file has to a free
 // oracle -- it compares the editor's decoder and emitters against code the same
 // emitters produced during compilation.
-void ImageWriter::EditObjectPoolAccesses() {
+void ImageWriter::EditObjectPoolAccesses(bool vm) {
 #if defined(TARGET_ARCH_ARM64)
   const std::vector<intptr_t>* mapping =
       ShorebirdLinker::shared()->object_pool_mapping();
   if (mapping == nullptr || mapping->empty()) return;
+
+  // The payloads are code pages, and code pages are write protected. Editing
+  // them without lifting that is a bus error on the first rewrite -- which is
+  // exactly what happened the first time the rewrite path ever ran, because
+  // until then every index mapped to itself and Edit only ever read.
+  //
+  // CodeRelocator::Relocate needs the same thing for the same reason, and picks
+  // its isolate group the same way (app_snapshot.cc:157). Whether theirs has an
+  // equivalent scope is not observable -- the recon shows a plain memcpy, but a
+  // StackResource around it would be inlined away.
+  auto* thread = Thread::Current();
+  auto* isolate_group =
+      vm ? Dart::vm_isolate()->group() : thread->isolate_group();
+  WritableCodePages writable_code_pages(thread, isolate_group);
 
   bool ok = true;
   for (intptr_t i = 0; i < instructions_.length(); i++) {
