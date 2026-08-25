@@ -15,6 +15,16 @@
 
 namespace dart {
 
+// The class table's link results carry whole ClassInfo records -- their 0x70
+// stride says so -- but every mapper test cares only about the two cids. This
+// keeps those tests reading as pairs of cids rather than burying the point
+// under empty name and hash strings.
+static ShorebirdLinker::ClassLink ClassLink(intptr_t base_cid,
+                                            intptr_t patch_cid) {
+  return ShorebirdLinker::ClassLink{ClassInfo{base_cid, "", ""},
+                                    ClassInfo{patch_cid, "", ""}};
+}
+
 // shared() must return the same address on repeated calls.
 VM_UNIT_TEST_CASE(ShorebirdLinker_SharedReturnsSingleton) {
   ShorebirdLinker* a = ShorebirdLinker::shared();
@@ -388,8 +398,8 @@ VM_UNIT_TEST_CASE(ClassTableMapping_EveryPairMapsAndTheRestBackfill) {
   // Six patch cids, four of them paired. The pairs deliberately claim base cids
   // out of order and with a gap, so a backfill that just counted upward from
   // zero would collide with one of them.
-  const std::vector<ShorebirdLinker::ClassIdPair> pairs = {
-      {0, 0}, {1, 1}, {4, 3}, {2, 5},
+  const std::vector<ShorebirdLinker::ClassLink> pairs = {
+      ClassLink(0, 0), ClassLink(1, 1), ClassLink(4, 3), ClassLink(2, 5),
   };
   ShorebirdLinker::MappingCounts counts;
   const std::vector<intptr_t> mapping =
@@ -436,7 +446,7 @@ VM_UNIT_TEST_CASE(ClassTableMapping_EveryPairMapsAndTheRestBackfill) {
 // always above the last one assigned. The cursor is an optimisation and no
 // behavioural test can see it. Renamed to what it actually pins.
 VM_UNIT_TEST_CASE(ClassTableMapping_BackfillTakesTheLowestFreeCid) {
-  const std::vector<ShorebirdLinker::ClassIdPair> pairs = {{5, 0}};
+  const std::vector<ShorebirdLinker::ClassLink> pairs = {ClassLink(5, 0)};
   ShorebirdLinker::MappingCounts counts;
   const std::vector<intptr_t> mapping =
       ShorebirdLinker::ComputeClassTableMapping(pairs, 3, &counts);
@@ -453,8 +463,8 @@ VM_UNIT_TEST_CASE(ClassTableMapping_BackfillTakesTheLowestFreeCid) {
 // and the space grows. A mapper that clamped instead would alias onto a taken
 // cid, so this is checked rather than left to the resize call.
 VM_UNIT_TEST_CASE(ClassTableMapping_BackfillGrowsPastTheEnd) {
-  const std::vector<ShorebirdLinker::ClassIdPair> pairs = {
-      {0, 0}, {1, 1}, {2, 2},
+  const std::vector<ShorebirdLinker::ClassLink> pairs = {
+      ClassLink(0, 0), ClassLink(1, 1), ClassLink(2, 2),
   };
   ShorebirdLinker::MappingCounts counts;
   const std::vector<intptr_t> mapping =
@@ -490,7 +500,7 @@ VM_UNIT_TEST_CASE(ObjectPoolMapping_PairConstraintDerivesTheMissingSide) {
   // Slot 10 is paired with base 20 outright. The constraint on (10, 11) then
   // forces slot 11 to base 21 without any link result mentioning it, and the
   // constraint on (12, 13) works the other way: 13 is known, 12 follows.
-  const std::vector<ShorebirdLinker::PoolIndexPair> pairs = {
+  const std::vector<ShorebirdLinker::PoolLink> pairs = {
       {20, 10}, {31, 13},
   };
   const std::vector<int32_t> constraints = {10, 12};
@@ -511,7 +521,7 @@ VM_UNIT_TEST_CASE(ObjectPoolMapping_PairConstraintDerivesTheMissingSide) {
 // with both sides known has nothing to do. Both must be skipped without
 // touching the counter -- otherwise the reported 292 would be 385.
 VM_UNIT_TEST_CASE(ObjectPoolMapping_PairConstraintSkipsBothKnownAndBothUnknown) {
-  const std::vector<ShorebirdLinker::PoolIndexPair> pairs = {
+  const std::vector<ShorebirdLinker::PoolLink> pairs = {
       {20, 10}, {21, 11},           // both sides of the (10, 11) constraint
   };
   const std::vector<int32_t> constraints = {10, 12};  // (12, 13) has neither
@@ -528,7 +538,7 @@ VM_UNIT_TEST_CASE(ObjectPoolMapping_PairConstraintSkipsBothKnownAndBothUnknown) 
 // 0x10019d72c). The pool's first eight slots are fixed, so a pair naming one
 // is not a mapping to record.
 VM_UNIT_TEST_CASE(ObjectPoolMapping_SkipsPairsBelowTheFixedSlots) {
-  const std::vector<ShorebirdLinker::PoolIndexPair> pairs = {
+  const std::vector<ShorebirdLinker::PoolLink> pairs = {
       {7, 10},   // base below 8
       {20, 3},   // patch below 8
       {21, 11},  // both fine
@@ -552,7 +562,7 @@ VM_UNIT_TEST_CASE(ObjectPoolMapping_BackfillKeepsConstrainedPairsAdjacent) {
   // free successor. A search for "the lowest free index" would take 8 and then
   // have to break the pair; theirs looks for the first index whose successor is
   // also free, which is 12.
-  const std::vector<ShorebirdLinker::PoolIndexPair> pairs = {{9, 8}, {11, 9}};
+  const std::vector<ShorebirdLinker::PoolLink> pairs = {{9, 8}, {11, 9}};
   const std::vector<int32_t> constraints = {10};
   ShorebirdLinker::MappingCounts counts;
   const std::vector<intptr_t> mapping = ShorebirdLinker::ComputeObjectPoolMapping(
@@ -570,7 +580,7 @@ VM_UNIT_TEST_CASE(ObjectPoolMapping_BackfillKeepsConstrainedPairsAdjacent) {
 // Nothing may be handed out twice, across all three stages at once. Every count
 // above can be satisfied by a mapper that aliases, so this is checked directly.
 VM_UNIT_TEST_CASE(ObjectPoolMapping_NoBaseIndexIsUsedTwice) {
-  const std::vector<ShorebirdLinker::PoolIndexPair> pairs = {
+  const std::vector<ShorebirdLinker::PoolLink> pairs = {
       {20, 10}, {31, 13}, {9, 8},
   };
   const std::vector<int32_t> constraints = {10, 12, 14};
@@ -683,14 +693,14 @@ VM_UNIT_TEST_CASE(ObjectPoolLinkResults_AmbiguousGroupsAreVotedOnNotDropped) {
                                   CodeInfo("selfB", "sub", {9}, {9})},
                                  {}, 16);
 
-  const std::vector<ShorebirdLinker::PoolIndexPair> results =
+  const std::vector<ShorebirdLinker::PoolLink> results =
       ShorebirdLinker::ComputeObjectPoolLinkResults(base, patch);
 
   // Two patch indices, each resolved. The old size==1 filter yielded zero.
   EXPECT_EQ(static_cast<intptr_t>(2),
             static_cast<intptr_t>(results.size()));
   for (const auto& pair : results) {
-    EXPECT_EQ(pair.base_index, pair.patch_index);
+    EXPECT_EQ(pair.base, pair.patch);
   }
 }
 
@@ -702,13 +712,13 @@ VM_UNIT_TEST_CASE(ObjectPoolLinkResults_UsesSubgraphIndicesWhenBaseGroupExists) 
   const ObjectPoolLinkInfo base({CodeInfo("self", "sub", {8}, {9})}, {}, 16);
   const ObjectPoolLinkInfo patch({CodeInfo("self", "sub", {10}, {11})}, {}, 16);
 
-  const std::vector<ShorebirdLinker::PoolIndexPair> results =
+  const std::vector<ShorebirdLinker::PoolLink> results =
       ShorebirdLinker::ComputeObjectPoolLinkResults(base, patch);
 
   EXPECT_EQ(static_cast<intptr_t>(1), static_cast<intptr_t>(results.size()));
   // subgraph_pp_indices_: base 9 -> patch 11. self_pp_indices_ would say 8/10.
-  EXPECT_EQ(static_cast<intptr_t>(9), results[0].base_index);
-  EXPECT_EQ(static_cast<intptr_t>(11), results[0].patch_index);
+  EXPECT_EQ(static_cast<uword>(9), results[0].base);
+  EXPECT_EQ(static_cast<uword>(11), results[0].patch);
 }
 
 // The weight is 1.0/(base_group.size() + patch_group.size()), and this is the
@@ -740,12 +750,12 @@ VM_UNIT_TEST_CASE(ObjectPoolLinkResults_WeightIsNormalisedByGroupSize) {
                                   CodeInfo("p7", "B", {}, {20})},
                                  {}, 64);
 
-  const std::vector<ShorebirdLinker::PoolIndexPair> results =
+  const std::vector<ShorebirdLinker::PoolLink> results =
       ShorebirdLinker::ComputeObjectPoolLinkResults(base, patch);
 
   EXPECT_EQ(static_cast<intptr_t>(1), static_cast<intptr_t>(results.size()));
-  EXPECT_EQ(static_cast<intptr_t>(20), results[0].patch_index);
-  EXPECT_EQ(static_cast<intptr_t>(30), results[0].base_index);
+  EXPECT_EQ(static_cast<uword>(20), results[0].patch);
+  EXPECT_EQ(static_cast<uword>(30), results[0].base);
 }
 
 // A patch subgraph hash the base does not have falls back to matching by
@@ -757,13 +767,13 @@ VM_UNIT_TEST_CASE(ObjectPoolLinkResults_SelfHashFallbackSwitchesIndexVector) {
   const ObjectPoolLinkInfo patch(
       {CodeInfo("shared", "patch_only_sub", {14}, {15})}, {}, 16);
 
-  const std::vector<ShorebirdLinker::PoolIndexPair> results =
+  const std::vector<ShorebirdLinker::PoolLink> results =
       ShorebirdLinker::ComputeObjectPoolLinkResults(base, patch);
 
   EXPECT_EQ(static_cast<intptr_t>(1), static_cast<intptr_t>(results.size()));
   // self_pp_indices_ on both sides, because the fallback fired.
-  EXPECT_EQ(static_cast<intptr_t>(12), results[0].base_index);
-  EXPECT_EQ(static_cast<intptr_t>(14), results[0].patch_index);
+  EXPECT_EQ(static_cast<uword>(12), results[0].base);
+  EXPECT_EQ(static_cast<uword>(14), results[0].patch);
 }
 
 }  // namespace dart

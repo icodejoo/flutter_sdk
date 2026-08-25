@@ -37,6 +37,20 @@ static_assert(sizeof(ShorebirdLinker) == 0x88,
               "ShorebirdLinker layout does not match their measured 136 bytes; "
               "check field sizes and padding");
 
+// The two element sizes their vector::size() divisions gave up, pinned here so
+// that a change to ClassInfo shows up as a build failure rather than as a
+// mapper that strides past their layout. 0x38 is the stride their stage 1 uses
+// to reach the patch cid (0x10019a4f8) and 0x70 the one it uses to reach the
+// next pair (0x10019a4f4).
+static_assert(sizeof(ClassInfo) == 0x38,
+              "ClassInfo is not the 56 bytes their stage 1 strides by");
+static_assert(sizeof(LinkedValue<ClassInfo>) == 0x70,
+              "LinkedValue<ClassInfo> is not the 112 bytes their class table "
+              "link-results vector reports");
+static_assert(sizeof(LinkedValue<uword>) == 0x10,
+              "LinkedValue<uword> is not the 16 bytes their object pool "
+              "link-results vector reports");
+
 ShorebirdLinker::ShorebirdLinker()
     : gap0_{},
       base_object_pool_(nullptr),
@@ -95,20 +109,21 @@ void ShorebirdLinker::InitializeWithClassTableLinkInfo(
 //
 // A hash naming more than one class on either side is ambiguous and pairs
 // nothing, which is what the two size checks are for.
-std::vector<ShorebirdLinker::ClassIdPair>
+std::vector<ShorebirdLinker::ClassLink>
 ShorebirdLinker::ComputeClassTableLinkResults(const ClassTableLinkInfo& base,
                                               const ClassTableLinkInfo& patch) {
   const auto key = [](const ClassInfo& info) { return info.hash; };
   const auto base_groups = GroupBy<ClassInfo>(base.classes(), key);
   const auto patch_groups = GroupBy<ClassInfo>(patch.classes(), key);
 
-  std::vector<ClassIdPair> link_results;
+  std::vector<ClassLink> link_results;
   for (const auto& entry : patch_groups) {
     if (entry.second.size() != 1) continue;
     const auto found = base_groups.find(entry.first);
     if (found == base_groups.end() || found->second.size() != 1) continue;
-    link_results.push_back(
-        ClassIdPair{found->second[0].cid, entry.second[0].cid});
+    // The whole records, not the two cids: their 0x70 stride says the pair is
+    // two ClassInfos and stage 1 reaches the cids at +0x00 and +0x38.
+    link_results.push_back(ClassLink{found->second[0], entry.second[0]});
   }
   return link_results;
 }
@@ -120,7 +135,7 @@ std::vector<intptr_t> ShorebirdLinker::LinkClassTables(
     return std::vector<intptr_t>();
   }
 
-  const std::vector<ClassIdPair> link_results =
+  const std::vector<ClassLink> link_results =
       ComputeClassTableLinkResults(*base_class_table_, *patch_class_table_);
   std::vector<intptr_t> mapping = ComputeClassTableMapping(
       link_results, patch_class_table_->num_cids(), counts);
@@ -164,7 +179,7 @@ std::vector<intptr_t> ShorebirdLinker::LinkClassTables(
 // fixture, but a stage the class table mapper does not have. The object pool's
 // mapper is a separate and larger function (0x10019bd8c, 8184 bytes).
 std::vector<intptr_t> ShorebirdLinker::ComputeClassTableMapping(
-    const std::vector<ClassIdPair>& link_results,
+    const std::vector<ClassLink>& link_results,
     intptr_t num_patch_cids,
     MappingCounts* counts) {
   ASSERT(counts != nullptr);
@@ -181,14 +196,18 @@ std::vector<intptr_t> ShorebirdLinker::ComputeClassTableMapping(
   counts->from_pair_constraints = 0;
 
   // Stage 1. Every pair the linker proved becomes a mapping outright.
-  for (const ClassIdPair& pair : link_results) {
-    ASSERT(0 <= pair.patch_cid && pair.patch_cid < num_patch_cids);
-    ASSERT(pair.base_cid >= 0);
-    mapping[static_cast<size_t>(pair.patch_cid)] = pair.base_cid;
-    if (static_cast<intptr_t>(taken.size()) <= pair.base_cid) {
-      taken.resize(static_cast<size_t>(pair.base_cid) + 1, false);
+  for (const ClassLink& pair : link_results) {
+    // Narrowed here rather than at production, which is where they narrow it:
+    // 0x10019a4f8 reads these two out of the pair it is striding over.
+    const intptr_t base_cid = pair.base.cid;
+    const intptr_t patch_cid = pair.patch.cid;
+    ASSERT(0 <= patch_cid && patch_cid < num_patch_cids);
+    ASSERT(base_cid >= 0);
+    mapping[static_cast<size_t>(patch_cid)] = base_cid;
+    if (static_cast<intptr_t>(taken.size()) <= base_cid) {
+      taken.resize(static_cast<size_t>(base_cid) + 1, false);
     }
-    taken[static_cast<size_t>(pair.base_cid)] = true;
+    taken[static_cast<size_t>(base_cid)] = true;
     counts->from_link_results++;
   }
 
@@ -250,7 +269,7 @@ std::vector<intptr_t> ShorebirdLinker::ComputeClassTableMapping(
 // and the count settles it: 292 of them had exactly one side already mapped
 // after stage 1, which is the number their report prints.
 std::vector<intptr_t> ShorebirdLinker::ComputeObjectPoolMapping(
-    const std::vector<PoolIndexPair>& link_results,
+    const std::vector<PoolLink>& link_results,
     const std::vector<int32_t>& pair_constraints,
     intptr_t num_pool_entries,
     MappingCounts* counts) {
@@ -275,14 +294,19 @@ std::vector<intptr_t> ShorebirdLinker::ComputeObjectPoolMapping(
   counts->link_results = static_cast<intptr_t>(link_results.size());
 
   // Stage 1.
-  for (const PoolIndexPair& pair : link_results) {
-    if (pair.base_index < kFirstMappablePoolIndex ||
-        pair.patch_index < kFirstMappablePoolIndex) {
+  for (const PoolLink& pair : link_results) {
+    // Signed locals because everything downstream -- the mapping's -1, the
+    // taken bitmap's bounds check -- is signed. The pair itself is uword to
+    // match the instantiation their symbol table names.
+    const intptr_t base_index = static_cast<intptr_t>(pair.base);
+    const intptr_t patch_index = static_cast<intptr_t>(pair.patch);
+    if (base_index < kFirstMappablePoolIndex ||
+        patch_index < kFirstMappablePoolIndex) {
       continue;
     }
-    if (pair.patch_index >= num_pool_entries) continue;
-    mapping[static_cast<size_t>(pair.patch_index)] = pair.base_index;
-    claim(pair.base_index);
+    if (patch_index >= num_pool_entries) continue;
+    mapping[static_cast<size_t>(patch_index)] = base_index;
+    claim(base_index);
     counts->from_link_results++;
   }
 
@@ -405,7 +429,7 @@ intptr_t ObjectPoolMappingsAggregator::GetBestMapping(uintptr_t patch_index) {
   return kNoMapping;
 }
 
-std::vector<ShorebirdLinker::PoolIndexPair>
+std::vector<ShorebirdLinker::PoolLink>
 ShorebirdLinker::ComputeObjectPoolLinkResults(const ObjectPoolLinkInfo& base,
                                               const ObjectPoolLinkInfo& patch) {
   const auto subgraph_key = [](const CodeInfo& info) {
@@ -490,12 +514,12 @@ ShorebirdLinker::ComputeObjectPoolLinkResults(const ObjectPoolLinkInfo& base,
     }
   }
 
-  std::vector<PoolIndexPair> link_results;
+  std::vector<PoolLink> link_results;
   for (uintptr_t patch_index : patch_keys) {
     const intptr_t base_index = aggregator.GetBestMapping(patch_index);
     if (base_index == ObjectPoolMappingsAggregator::kNoMapping) continue;
     link_results.push_back(
-        PoolIndexPair{base_index, static_cast<intptr_t>(patch_index)});
+        PoolLink{static_cast<uword>(base_index), patch_index});
   }
   return link_results;
 }
@@ -507,7 +531,7 @@ std::vector<intptr_t> ShorebirdLinker::LinkObjectPools(
     return std::vector<intptr_t>();
   }
 
-  const std::vector<PoolIndexPair> link_results =
+  const std::vector<PoolLink> link_results =
       ComputeObjectPoolLinkResults(*base_object_pool_, *patch_object_pool_);
   std::vector<intptr_t> mapping = ComputeObjectPoolMapping(
       link_results, patch_object_pool_->pair_constraints(),
