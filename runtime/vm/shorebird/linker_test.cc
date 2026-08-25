@@ -681,6 +681,26 @@ VM_UNIT_TEST_CASE(ObjectPoolAggregator_ExhaustedAndUnknownKeysReturnNoMapping) {
   EXPECT_EQ(static_cast<intptr_t>(1), aggregator.used_count());
 }
 
+// A tie where NEITHER candidate is the identity, which the comparator cannot
+// break. std::sort is not stable and __sort2 leaves an equivalent pair alone, so
+// what survives is the order the vector arrived in.
+//
+// ⚠️ This pins OUR behaviour and is known to differ from theirs. A fixture with
+// six such ties reports 14 / 8 / 0 / 120 from their gen_snapshot and
+// 14 / 13 / 0 / 115 from ours: they take the second-inserted candidate once, we
+// take it every time. Reproducing that needs the two vote maps to have the same
+// libc++ bucket-count history, which is the same structural barrier as heap
+// traversal order. The test exists so the behaviour cannot drift unnoticed, not
+// because the behaviour is right.
+VM_UNIT_TEST_CASE(ObjectPoolAggregator_UnbreakableTieTakesTheLaterInsertion) {
+  ObjectPoolMappingsAggregator aggregator;
+  // Neither 40 nor 50 is the key, and the scores are equal.
+  aggregator.AddVote(7, 40, 0.5);
+  aggregator.AddVote(7, 50, 0.5);
+
+  EXPECT_EQ(static_cast<intptr_t>(50), aggregator.GetBestMapping(7));
+}
+
 // An ambiguous group -- two code objects sharing one op_subgraph_hash_ -- is
 // voted on, not dropped. The filter this replaced returned nothing at all for
 // input shaped like this, so a reversion turns the expectation below into an
