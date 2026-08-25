@@ -1887,6 +1887,21 @@ class Assembler : public AssemblerBase {
       OperandSize sz = kEightBytes,
       Address::AddressType addr_type = Address::AddressType::Offset);
 
+  // Shorebird. Every object pool access has to occupy the same number of bytes
+  // whichever index it reads, or moving an entry would move all the code after
+  // it. This is what makes that true: run [emit], then, if it loaded off PP,
+  // pad the result out with NOPs to a fixed footprint.
+  //
+  // Both halves are pinned in their gen_snapshot: the loop compares against 3
+  // and the trailing bound is 13 bytes, so the footprint is three instructions.
+  static constexpr intptr_t kObjectPoolLoadStoreMinInstructionCount = 3;
+
+  void PadLoadStore(std::function<void()> emit,
+                    Register base,
+                    int32_t offset,
+                    OperandSize sz,
+                    Address::AddressType addr_type);
+
   Address PrepareLargeOffset(Register base,
                              int32_t offset,
                              OperandSize sz,
