@@ -169,7 +169,8 @@ void ClassTableLinkInfo::WriteToFile(const char* path) const {
   }
 }
 
-void ClassTableLinkInfo::WriteDebugInfoToFile(const char* path) const {
+void ClassTableLinkInfo::WriteDebugInfoToBuffer(char** buffer,
+                                                intptr_t* length) const {
   JSONWriter js;
   js.OpenObject();
   js.PrintProperty64("num_cids", num_cids_);
@@ -183,10 +184,13 @@ void ClassTableLinkInfo::WriteDebugInfoToFile(const char* path) const {
   }
   js.CloseArray();
   js.CloseObject();
+  js.Steal(buffer, length);
+}
 
+void ClassTableLinkInfo::WriteDebugInfoToFile(const char* path) const {
   char* output = nullptr;
   intptr_t output_length = 0;
-  js.Steal(&output, &output_length);
+  WriteDebugInfoToBuffer(&output, &output_length);
   CallbackFile file(path);
   if (file.is_open()) {
     file.Write(output, output_length);

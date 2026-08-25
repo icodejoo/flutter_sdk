@@ -20,6 +20,7 @@
 #include <vector>
 #include "vm/object.h"
 #include "vm/object_store.h"
+#include "vm/shorebird/link_info.h"
 #include "vm/thread.h"
 
 namespace dart {
@@ -907,6 +908,22 @@ void CollectAllCodes(
 // Each function entry: {name, index_in_entries, offset, size,
 //                       self_hash, subgraph_hash, op_subgraph_hash,
 //                       self_pp, subgraph_pp, callees, ...}
+// flutter_hot_patcher: Shorebird's --dump_class_table.
+//
+// This is wiring, not a new dump. GetClassTableLinkInfo already walks a live
+// isolate's class table and produces exactly {id, name, hash} per class, and
+// our --print_class_table_link_info_to output is byte-identical to theirs, so
+// the hashes here are already known to agree with Shorebird's.
+void Dart_DumpClassTableAsJson(const Dart_SnapshotAnalyzerInformation& info,
+                               char** out,
+                               intptr_t* out_len) {
+  Thread* thread = Thread::Current();
+  DARTSCOPE(thread);
+  const std::unique_ptr<ClassTableLinkInfo> table =
+      GetClassTableLinkInfo(thread);
+  table->WriteDebugInfoToBuffer(out, out_len);
+}
+
 void Dart_DumpSnapshotInformationShorebirdAsJson(
     const Dart_SnapshotAnalyzerInformation& info,
     char** out,
