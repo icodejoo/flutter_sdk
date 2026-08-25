@@ -9,6 +9,7 @@
 #include <cstring>
 #include <memory>
 #include <string>
+#include <set>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -37,7 +38,8 @@ static_assert(sizeof(ShorebirdLinker) == 0x88,
 
 ShorebirdLinker::ShorebirdLinker()
     : gap0_{},
-      object_pool_reserved_{},
+      base_object_pool_(nullptr),
+      patch_object_pool_(nullptr),
       gap1_{},
       dd_slot_mapping_(nullptr),
       dd_slot_voters_(nullptr),
@@ -348,6 +350,75 @@ std::vector<intptr_t> ShorebirdLinker::ComputeObjectPoolMapping(
   return mapping;
 }
 
+void ShorebirdLinker::InitializeWithObjectPoolLinkInfo(
+    std::unique_ptr<ObjectPoolLinkInfo> base,
+    std::unique_ptr<ObjectPoolLinkInfo> patch) {
+  // Their assertion string, matching the class table's shape:
+  // "base_object_pool_ == nullptr && patch_object_pool_ == nullptr"
+  ASSERT(base_object_pool_ == nullptr && patch_object_pool_ == nullptr);
+  base_object_pool_ = std::move(base);
+  patch_object_pool_ = std::move(patch);
+
+  MappingCounts counts;
+  LinkObjectPools(&counts);
+}
+
+std::vector<ShorebirdLinker::PoolIndexPair>
+ShorebirdLinker::ComputeObjectPoolLinkResults(const ObjectPoolLinkInfo& base,
+                                              const ObjectPoolLinkInfo& patch) {
+  const auto key = [](const CodeInfo& info) { return info.op_subgraph_hash_; };
+  const auto base_groups = GroupBy<CodeInfo>(base.codes(), key);
+  const auto patch_groups = GroupBy<CodeInfo>(patch.codes(), key);
+
+  // Deduplicated, and ordered, because two code objects can reference the same
+  // pool slot and their count is of distinct pairs.
+  std::set<std::pair<intptr_t, intptr_t>> seen;
+  for (const auto& entry : patch_groups) {
+    if (entry.second.size() != 1) continue;
+    const auto found = base_groups.find(entry.first);
+    if (found == base_groups.end() || found->second.size() != 1) continue;
+
+    const std::vector<uintptr_t>& b = found->second[0].self_pp_indices_;
+    const std::vector<uintptr_t>& p = entry.second[0].self_pp_indices_;
+    const size_t n = b.size() < p.size() ? b.size() : p.size();
+    for (size_t i = 0; i < n; i++) {
+      seen.insert({static_cast<intptr_t>(b[i]), static_cast<intptr_t>(p[i])});
+    }
+  }
+
+  std::vector<PoolIndexPair> link_results;
+  link_results.reserve(seen.size());
+  for (const auto& pair : seen) {
+    link_results.push_back(PoolIndexPair{pair.first, pair.second});
+  }
+  return link_results;
+}
+
+std::vector<intptr_t> ShorebirdLinker::LinkObjectPools(
+    MappingCounts* counts) const {
+  ASSERT(counts != nullptr);
+  if (base_object_pool_ == nullptr || patch_object_pool_ == nullptr) {
+    return std::vector<intptr_t>();
+  }
+
+  const std::vector<PoolIndexPair> link_results =
+      ComputeObjectPoolLinkResults(*base_object_pool_, *patch_object_pool_);
+  std::vector<intptr_t> mapping = ComputeObjectPoolMapping(
+      link_results, patch_object_pool_->pair_constraints(),
+      patch_object_pool_->num_pool_entries(), counts);
+
+  if (FLAG_print_shorebird_info) {
+    OS::Print("Link Results %zu\n", static_cast<size_t>(counts->link_results));
+    OS::Print("Mappings from Link Results %zu\n",
+              static_cast<size_t>(counts->from_link_results));
+    OS::Print("Mappings from Pair Constraints %zu\n",
+              static_cast<size_t>(counts->from_pair_constraints));
+    OS::Print("Mappings from Backfill %zu\n",
+              static_cast<size_t>(counts->from_backfill));
+  }
+  return mapping;
+}
+
 void ShorebirdLinker::InitializeWithFieldTableLinkInfo(
     std::unique_ptr<FieldTableLinkInfo> base) {
   // ASSERT string from their binary: "base_field_table_ == nullptr"
@@ -538,6 +609,29 @@ std::unique_ptr<ClassTableLinkInfo> ReadClassTableLinkInfo(const char* path,
 
   ReadStream stream(buf, size);
   return ReadClassTableLinkInfo(&stream, ok);
+}
+
+std::unique_ptr<ObjectPoolLinkInfo> ReadObjectPoolLinkInfo(const char* path,
+                                                           bool* ok) {
+  uint8_t* buf = nullptr;
+  intptr_t size = 0;
+  if (path == nullptr || !ReadFileIntoBuffer(path, &buf, &size)) {
+    if (ok != nullptr) *ok = false;
+    return std::make_unique<ObjectPoolLinkInfo>(
+        std::vector<CodeInfo>{}, std::vector<int32_t>{}, 0);
+  }
+  std::unique_ptr<uint8_t, decltype(&free)> guard(buf, free);
+
+  ReadStream stream(buf, size);
+  std::unique_ptr<ObjectPoolLinkInfo> parsed =
+      ObjectPoolLinkInfo::ReadFromStream(&stream);
+  if (parsed == nullptr) {
+    if (ok != nullptr) *ok = false;
+    return std::make_unique<ObjectPoolLinkInfo>(
+        std::vector<CodeInfo>{}, std::vector<int32_t>{}, 0);
+  }
+  if (ok != nullptr) *ok = true;
+  return parsed;
 }
 
 std::unique_ptr<FieldTableLinkInfo> ReadFieldTableLinkInfo(ReadStream* stream,
