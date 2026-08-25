@@ -16386,6 +16386,31 @@ uword InstructionsTable::EntryPointAt(intptr_t code_index) const {
          rodata()->entries()[code_index].pc_offset;
 }
 
+// Shorebird. See the declaration for where in their binary this comes from.
+intptr_t InstructionsTable::InstructionsLengthAt(intptr_t index) const {
+  const auto* const data = rodata();
+  const intptr_t entry =
+      static_cast<intptr_t>(data->first_entry_with_code) + index;
+  ASSERT(0 <= entry);
+  ASSERT(entry < static_cast<intptr_t>(data->length));
+
+  const uint32_t start = data->entries()[entry].pc_offset;
+  uint32_t end;
+  if (entry + 1 < static_cast<intptr_t>(data->length)) {
+    end = data->entries()[entry + 1].pc_offset;
+  } else {
+    const uword image_start = ptr()->untag()->start_pc_;
+    end = static_cast<uint32_t>(ptr()->untag()->end_pc_ - image_start);
+    // 0xd4200000 is `brk #0`, the word their loop compares against.
+    while (end > start &&
+           *reinterpret_cast<const uint32_t*>(image_start + end - 4) ==
+               0xd4200000) {
+      end -= 4;
+    }
+  }
+  return static_cast<intptr_t>(end - start);
+}
+
 const char* InstructionsTable::ToCString() const {
   return "InstructionsTable";
 }

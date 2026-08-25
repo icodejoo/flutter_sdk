@@ -6163,6 +6163,27 @@ class InstructionsTable : public Object {
     return static_cast<intptr_t>(rodata()->first_entry_with_code);
   }
 
+  // Shorebird. Two additions to this upstream class, both recovered from the
+  // engine dSYM's inline records for Deserializer::WrapCode: theirs calls
+  // InstructionsLengthAt at app_snapshot.cc:929 and EntryPointForOffset at :955.
+
+  // The address an offset into this image denotes. Their code at 0x73af20 is
+  // exactly `ldur x9, [x8, #0x1f]` -- start_pc_ -- followed by `add x23, x9,
+  // x10`, so this is start_pc plus the offset and nothing else. Public because
+  // start_pc() is private and WrapCode needs this from outside.
+  uword EntryPointForOffset(uint32_t offset) const {
+    return start_pc() + offset;
+  }
+
+  // How many bytes of instructions the entry at `index` occupies, where index
+  // is relative to first_entry_with_code as everywhere else in this class.
+  //
+  // Every entry but the last measures to where the next one starts. The last
+  // has no next, so it measures to end_pc_ and then walks back over trailing
+  // `brk #0` -- the padding the image is filled out with -- which is why only
+  // that entry needs the trim: the others already stop where real code stops.
+  intptr_t InstructionsLengthAt(intptr_t index) const;
+
  private:
   uword start_pc() const { return InstructionsTable::start_pc(this->ptr()); }
   static uword start_pc(InstructionsTablePtr table) {
