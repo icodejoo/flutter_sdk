@@ -4,6 +4,8 @@
 
 #include "vm/shorebird/link_info.h"
 
+#include "vm/shorebird/field_hasher.h"
+
 #include <algorithm>
 #include <map>
 #include <memory>
@@ -299,54 +301,28 @@ std::unique_ptr<FieldTableLinkInfo> GetFieldTableLinkInfo(Thread* thread) {
   }
 
   Field& field = Field::Handle(zone);
-  Class& owner = Class::Handle(zone);
   String& name = String::Handle(zone);
 
   std::vector<FieldInfo> fields;
-  std::map<std::string, intptr_t> seen;
+  // Holds the duplicate counts, so it must outlive the loop: the second field
+  // with a given qualified name is only distinguishable from the first because
+  // this remembers the first.
+  FieldHasher hasher;
   intptr_t max_field_id = 0;
 
   for (intptr_t i = 0; i < raw_fields.length(); i++) {
     field = raw_fields[i];
     name = field.name();
     if (name.IsNull()) continue;
-    const bool is_ext =
-        field.is_extension_member() || field.is_extension_type_member();
-    const std::string field_name(String::ScrubName(name, is_ext));
 
-    owner = field.Owner();
-    std::string owner_name;
-    if (!owner.IsNull()) {
-      name = owner.Name();
-      if (!name.IsNull()) owner_name = String::ScrubName(name);
-    }
-
-    std::string qualified = owner_name;
-    qualified += '.';
-    qualified += field_name;
-    const intptr_t occurrence = ++seen[qualified];
-
-    std::string hash = qualified;
-    hash += ' ';
-    // Shorebird masks out NoSanitizeThreadBit (16) and
-    // HasDeeplyImmutableTypeBit (17): they describe the thread/memory model, not
-    // field identity, so leaving them in would make the link info depend on
-    // properties irrelevant to matching. Verified against their output -- those
-    // two bits never appear in it, and masking them reconciles all 11
-    // previously differing entries.
-    constexpr uint32_t kUnstableKindBits = (1u << 16) | (1u << 17);
-    hash += std::to_string(field.kind_bits() & ~kUnstableKindBits);
-    // Duplicates are marked by REPEATING " 1", not by an incrementing counter:
-    // ClassID's 93 field names each appear twice, emitted as "... 3 1" and
-    // "... 3 1 1". The first " 1" is therefore always present, and each further
-    // occurrence appends another one.
-    for (intptr_t n = 0; n < occurrence; n++) {
-      hash += " 1";
-    }
+    // The hash has to be taken before the name, because taking it is what
+    // records the occurrence.
+    std::string hash = hasher.DuplicateAwareHash(field);
+    std::string field_name = FieldHasher::ScrubbedFieldName(field);
 
     const intptr_t id = field.field_id();
     max_field_id = Utils::Maximum(max_field_id, id);
-    fields.push_back(FieldInfo{id, field_name, std::move(hash)});
+    fields.push_back(FieldInfo{id, std::move(field_name), std::move(hash)});
   }
 
   std::stable_sort(fields.begin(), fields.end(),
