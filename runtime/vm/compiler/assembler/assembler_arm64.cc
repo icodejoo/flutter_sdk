@@ -1054,6 +1054,55 @@ intptr_t Assembler::InstructionCountForLoadStoreFromOffset(
   return (assembler.CodeSize() - before) / Instr::kInstrSize + 1;
 }
 
+// Shorebird, from PadLoadStore at 0x10024b2e8 in their gen_snapshot. Their
+// version does three things in order: measure the emission and compare it
+// against InstructionCountForLoadStoreFromOffset (their assembler_arm64.cc line
+// 1316, whose assert string names the file and the line); if the base is PP,
+// pad with 0xd503201f -- NOP -- until the footprint reaches
+// kObjectPoolLoadStoreMinInstructionCount; and check the total is at most
+// 3 * 4 bytes (their line 1322).
+//
+// Deliberately not transcribed: their exit test is an `eor` followed by
+// `cmp #3`. That is the compiler's encoding of the comparison, not a comparison
+// anybody wrote, so what is below is the condition rather than the xor.
+//
+// The padding count comes from the measured emission and not from the counter,
+// because the two do not always agree in this tree. The counter counts
+// PrepareLargeOffset; three of the object pool emitters use it, and the other
+// three -- LoadWordFromPoolIndex, StoreWordToPoolIndex and
+// LoadDoubleWordFromPoolIndex -- have ladders of their own that can come out one
+// instruction different. ObjectPoolEditor_CountFollowsPrepareLargeOffset pins
+// both cases rather than leaving them to be discovered. Measuring cannot be
+// wrong about what was just emitted; the counter can.
+//
+// Their two checks are reproduced as ASSERTs, matching the recon, and not as
+// RELEASE_ASSERTs: the disagreement above means the first one is not a property
+// this tree has, and a check known to be false is worse than no check. (Their
+// release build does still contain the two calls to the counter, which an ASSERT
+// would have compiled out. That is unexplained.)
+//
+// Note also that this fork does not make Shorebird's companion change, which is
+// to route the nineteen upstream emitters -- Load, LoadImmediate,
+// LoadObjectHelper, LoadNativeEntry, BranchLink and the rest -- through here.
+// Only the object pool editor calls this, so only what it emits is padded.
+void Assembler::PadLoadStore(std::function<void()> emit,
+                             Register base,
+                             int32_t offset,
+                             OperandSize sz,
+                             Address::AddressType addr_type) {
+  const intptr_t start = CodeSize();
+  emit();
+  const intptr_t emitted = (CodeSize() - start) / Instr::kInstrSize;
+  ASSERT(emitted ==
+         InstructionCountForLoadStoreFromOffset(offset, sz, addr_type));
+  if (base != PP) return;
+  for (intptr_t i = emitted; i < kObjectPoolLoadStoreMinInstructionCount; i++) {
+    nop();
+  }
+  ASSERT((CodeSize() - start) <=
+         kObjectPoolLoadStoreMinInstructionCount * Instr::kInstrSize);
+}
+
 Address Assembler::PrepareLargeOffset(Register base,
                                       int32_t offset,
                                       OperandSize sz,

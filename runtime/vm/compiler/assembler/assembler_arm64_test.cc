@@ -60,6 +60,69 @@ ISOLATE_UNIT_TEST_CASE(Arm64InstructionCountForLoadStoreFromOffset) {
   }
 }
 
+// Shorebird's PadLoadStore, the thing that lets an object pool entry move:
+// every access off PP gets the same three-instruction footprint, so the code
+// around it never has to shift.
+//
+// The counts are deliberately not written down. What is asserted is that the
+// padded form is the unpadded form followed by NOPs and nothing else, so this
+// cannot pass by agreeing with a stale table of expected sizes.
+ISOLATE_UNIT_TEST_CASE(Arm64PadLoadStore) {
+  const int32_t kOffsets[] = {
+      0,         8,         0x1000, 0x7ff8,  // one instruction
+      0x8000,    0x9000,    0x10000,         // two
+      0x1000000, 0x1234568,                  // three
+  };
+
+  for (int32_t offset : kOffsets) {
+    compiler::ObjectPoolBuilder bare_pool;
+    compiler::Assembler bare(&bare_pool);
+    bare.LoadFromOffset(R3, PP, offset, compiler::kEightBytes);
+    const intptr_t natural = bare.CodeSize() / Instr::kInstrSize;
+    EXPECT(natural >= 1);
+    EXPECT(natural <=
+           compiler::Assembler::kObjectPoolLoadStoreMinInstructionCount);
+
+    compiler::ObjectPoolBuilder padded_pool;
+    compiler::Assembler padded(&padded_pool);
+    padded.PadLoadStore(
+        [&]() { padded.LoadFromOffset(R3, PP, offset, compiler::kEightBytes); },
+        PP, offset, compiler::kEightBytes, compiler::Address::Offset);
+    EXPECT_EQ(compiler::Assembler::kObjectPoolLoadStoreMinInstructionCount,
+              padded.CodeSize() / Instr::kInstrSize);
+
+    // The real instructions come first, unchanged...
+    const uint32_t* bare_words =
+        reinterpret_cast<const uint32_t*>(bare.CodeAddress(0));
+    const uint32_t* padded_words =
+        reinterpret_cast<const uint32_t*>(padded.CodeAddress(0));
+    for (intptr_t i = 0; i < natural; i++) {
+      EXPECT_EQ(bare_words[i], padded_words[i]);
+    }
+    // ...and the rest is NOP, 0xd503201f.
+    for (intptr_t i = natural;
+         i < compiler::Assembler::kObjectPoolLoadStoreMinInstructionCount;
+         i++) {
+      EXPECT_EQ(static_cast<uint32_t>(0xd503201f), padded_words[i]);
+    }
+  }
+}
+
+// The padding is conditional on the base being PP, which is the one register
+// whose displacements the object pool editor rewrites. Anything else keeps its
+// natural length -- padding it would only make the code bigger.
+ISOLATE_UNIT_TEST_CASE(Arm64PadLoadStoreOnlyPadsPoolAccesses) {
+  const int32_t offset = 0;  // A one-instruction load either way.
+  compiler::ObjectPoolBuilder pool_builder;
+  compiler::Assembler assembler(&pool_builder);
+  assembler.PadLoadStore(
+      [&]() {
+        assembler.LoadFromOffset(R3, R5, offset, compiler::kEightBytes);
+      },
+      R5, offset, compiler::kEightBytes, compiler::Address::Offset);
+  EXPECT_EQ(static_cast<intptr_t>(1), assembler.CodeSize() / Instr::kInstrSize);
+}
+
 ASSEMBLER_TEST_GENERATE(Simple, assembler) {
   __ add(R0, ZR, Operand(ZR));
   __ add(R0, R0, Operand(42));
