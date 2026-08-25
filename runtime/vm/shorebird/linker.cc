@@ -399,14 +399,33 @@ intptr_t ObjectPoolMappingsAggregator::GetBestMapping(uintptr_t patch_index) {
   // operator[], not find. Their 0x10019ccc8 allocates a 64-byte node and
   // 0x10019ccec sets the inner map's max_load_factor, so a key that never
   // received a vote is default-inserted rather than missed.
-  const std::unordered_map<uintptr_t, double>& candidates = votes_[patch_index];
-
-  // A copy, then flattened -- their 0x10019ce88..0x10019d1fc copies the inner
-  // map before range-constructing the vector from it. The copy matters only
-  // when two candidates tie on score and neither is the identity: std::sort is
-  // not stable, so the surviving order depends on the copy's bucket layout.
-  // Nothing here may call reserve() on that copy, for the same reason the dd
+  // A COPY, by value, and that is load-bearing rather than tidy. Their
+  // 0x10019ce88..0x10019d1fc copies the inner map and range-constructs the
+  // vector from the copy, not from the original. libc++ rebuilds a copied
+  // unordered_map by reserving the source's bucket count and re-inserting every
+  // node, and its "empty bucket means push to the front of the list" rule then
+  // gives the copy a DIFFERENT iteration order from the original.
+  //
+  // ⚠️ The copy is here because their disassembly has one, NOT because it
+  // fixed anything. A fixture with six ties where neither candidate is the
+  // identity was run through both binaries: theirs reports 14 / 8 / 0 / 120
+  // and ours 14 / 13 / 0 / 115, meaning they take the >= 8 candidate once and
+  // we take it all six times. Making this a copy instead of a reference left
+  // our numbers exactly where they were.
+  //
+  // Probed rather than reasoned about: our order for those keys is (91, 1),
+  // (93, 2), (95, 3) ... -- the later insertion first, every time, which is
+  // libc++'s "empty bucket means push to the front" showing through. Theirs
+  // varies with the key, so their order is following a bucket layout ours does
+  // not reproduce. That is the same class of difference as heap traversal order
+  // and the field table's intra-id order: it needs the two containers to have
+  // identical bucket-count histories, which needs the two VMs to be identical.
+  // Recorded as a measured divergence, not chased.
+  //
+  // Nothing here may call reserve() on the copy, for the same reason the dd
   // identity dump may not: the bucket-width history is the order.
+  const std::unordered_map<uintptr_t, double> candidates = votes_[patch_index];
+
   std::vector<std::pair<uintptr_t, double>> sorted(candidates.begin(),
                                                    candidates.end());
 
