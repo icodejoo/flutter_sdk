@@ -51,6 +51,31 @@ static void PrintUsage() {
 "  Print the SDK version.                                                    \n"
 "--out                                                                       \n"
 "  Path to generate the analysis results JSON.                               \n"
+"  This is used for the first step of linking to find Object Pool mappings.  \n"
+// Their separator here is a bare newline, not a line padded to 76 like every
+// other one. Measured, not guessed -- the check compares trailing whitespace.
+"\n"
+"Shorebird options:                                                          \n"
+"--shorebird                                                                 \n"
+"  Produce Shorebird formatted JSON, requires --out.                         \n"
+// Shorebird lists six more flags at this point, in this order: --no_pp_hash,
+// --dump_object_pool_link_data, --dump_blobs, --dump_object_pool,
+// --dump_class_table and --disassemble. They are deliberately NOT listed here,
+// because this binary does not implement them, and a help text advertising a
+// flag the parser rejects is worse than one that is short.
+//
+// The omission is pinned rather than left to memory:
+// analyze_snapshot_help_check.sh takes their --help, deletes exactly those six
+// blocks, and requires what is left to equal ours byte for byte. Every line
+// above is therefore checked against theirs on every run, and what is missing
+// is a number that has to shrink deliberately.
+//
+// None of the six is small. --dump_object_pool_link_data and --no_pp_hash need
+// op_subgraph_hash, a private subsystem this tree does not have --
+// ObjectPoolLinkInfo::WriteToStream is already here and byte-verified against
+// their files, so what is missing is the producer, not the format.
+// --dump_blobs needs the four region sizes, which
+// Dart_SnapshotAnalyzerInformation does not carry.
 "If omitting [<vm-flags>] the VM parsing the snapshot is created with the    \n"
 "following default flags:                                                    \n"
 "--enable_mirrors=false                                                      \n"
