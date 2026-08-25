@@ -55,7 +55,7 @@ ShorebirdLinker::ShorebirdLinker()
     : gap0_{},
       base_object_pool_(nullptr),
       patch_object_pool_(nullptr),
-      gap1_{},
+      object_pool_mapping_(nullptr),
       dd_slot_mapping_(nullptr),
       dd_slot_voters_(nullptr),
       resolution_(nullptr),
@@ -385,7 +385,8 @@ void ShorebirdLinker::InitializeWithObjectPoolLinkInfo(
   patch_object_pool_ = std::move(patch);
 
   MappingCounts counts;
-  LinkObjectPools(&counts);
+  object_pool_mapping_ =
+      std::make_unique<std::vector<intptr_t>>(LinkObjectPools(&counts));
 }
 
 void ObjectPoolMappingsAggregator::AddVote(uintptr_t patch_index,
