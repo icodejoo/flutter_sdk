@@ -84,6 +84,12 @@ class ClassTableLinkInfo {
   // the cross-check for the binary writer.
   void WriteDebugInfoToFile(const char* path) const;
 
+  // The same JSON into a malloc'd buffer, which is the shape
+  // analyze_snapshot's --dump_class_table needs: it hands the bytes back to
+  // the embedder rather than naming a file itself. Ownership passes to the
+  // caller.
+  void WriteDebugInfoToBuffer(char** buffer, intptr_t* length) const;
+
  private:
   std::vector<ClassInfo> classes_;
   intptr_t num_cids_;

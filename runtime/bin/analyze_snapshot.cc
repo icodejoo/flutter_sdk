@@ -25,7 +25,8 @@ namespace bin {
 #define BOOL_OPTIONS_LIST(V)                                                   \
   V(help, help)                                                                \
   V(sdk_version, sdk_version)                                                  \
-  V(shorebird, shorebird_mode)
+  V(shorebird, shorebird_mode)                                                 \
+  V(dump_class_table, dump_class_table)
 
 #define STRING_OPTION_DEFINITION(flag, variable)                               \
   static const char* variable = nullptr;                                       \
@@ -74,22 +75,28 @@ static void PrintUsage() {
 // least declared, and this one is help text with nothing behind it.
 "--no_pp_hash                                                                \n"
 "  Ignore PP offsets when computing subgraph hashes.                         \n"
-// Shorebird lists five more flags at this point, in this order:
-// --dump_object_pool_link_data, --dump_blobs, --dump_object_pool,
-// --dump_class_table and --disassemble. They are deliberately NOT listed here,
+"--dump_class_table                                                          \n"
+"  Dump the class table as JSON for debugging.                               \n"
+// Shorebird lists four more flags at this point, in this order:
+// --dump_object_pool_link_data, --dump_blobs, --dump_object_pool
+// and --disassemble. They are deliberately NOT listed here,
 // because this binary does not implement them, and a help text advertising a
 // flag the parser rejects is worse than one that is short.
 //
 // The omission is pinned rather than left to memory:
-// analyze_snapshot_help_check.sh takes their --help, deletes exactly those five
+// analyze_snapshot_help_check.sh takes their --help, deletes exactly those four
 // blocks, and requires what is left to equal ours byte for byte. Every line
 // above is therefore checked against theirs on every run, and what is missing
 // is a number that has to shrink deliberately.
 //
-// None of the five is small. --dump_object_pool_link_data needs
-// op_subgraph_hash, a private subsystem this tree does not have --
-// ObjectPoolLinkInfo::WriteToStream is already here and byte-verified against
-// their files, so what is missing is the producer, not the format.
+// --dump_object_pool_link_data and --dump_object_pool both need
+// op_subgraph_hash, a private subsystem this tree does not have. Its
+// reconstruction stands at 1185 of 1380 functions and the remainder needs the
+// call graph walked, which is why it is not simply a matter of more effort --
+// see SUBGRAPH_HASHER_RECON.md in the research tree. ObjectPoolLinkInfo's own
+// encoder is implemented and byte-verified against their files, so what is
+// missing there is the producer, not the format.
+//
 // --dump_blobs needs the four region sizes, which
 // Dart_SnapshotAnalyzerInformation does not carry.
 "If omitting [<vm-flags>] the VM parsing the snapshot is created with the    \n"
@@ -264,7 +271,9 @@ int RunAnalyzer(int argc, char** argv) {
   intptr_t out_len = 0;
 
   Dart_EnterScope();
-  if (shorebird_mode) {
+  if (dump_class_table) {
+    Dart_DumpClassTableAsJson(info, &out, &out_len);
+  } else if (shorebird_mode) {
     Dart_DumpSnapshotInformationShorebirdAsJson(info, &out, &out_len);
   } else {
     Dart_DumpSnapshotInformationAsJson(info, &out, &out_len);

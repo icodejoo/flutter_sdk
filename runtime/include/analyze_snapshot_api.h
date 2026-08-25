@@ -30,6 +30,14 @@ void Dart_DumpSnapshotInformationShorebirdAsJson(
     char** out,
     intptr_t* out_len);
 
+// flutter_hot_patcher: Shorebird's --dump_class_table. The JSON is
+// {"num_cids": N, "classes": [{"id", "name", "hash"}, ...]}, which is the same
+// shape our --print_class_table_link_debug_info_to already emits, because both
+// render the same ClassTableLinkInfo.
+void Dart_DumpClassTableAsJson(const Dart_SnapshotAnalyzerInformation& info,
+                               char** out,
+                               intptr_t* out_len);
+
 }  // namespace snapshot_analyzer
 }  // namespace dart
 
