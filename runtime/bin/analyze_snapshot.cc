@@ -58,19 +58,35 @@ static void PrintUsage() {
 "Shorebird options:                                                          \n"
 "--shorebird                                                                 \n"
 "  Produce Shorebird formatted JSON, requires --out.                         \n"
-// Shorebird lists six more flags at this point, in this order: --no_pp_hash,
+// Documented and deliberately NOT registered, because that is what theirs
+// does. Measured behaviourally rather than inferred: of the six Shorebird
+// flags their help lists beyond --shorebird, five are consumed by their option
+// parser and this one is not -- it falls through to Dart_SetVMFlags, which
+// rejects it with "Unrecognized flags: pp_hash". Our binary already produced
+// that same message for the same input before this line was added, so
+// reproducing --no_pp_hash faithfully means printing it and nothing else.
+//
+// ⚠️ Do not "fix" this by registering it. A registered --no_pp_hash would be a
+// divergence from them, not a feature.
+//
+// This is the same species as print_dispatch_table_debug_info_to, which is a
+// dead flag in their gen_snapshot, though more degenerate: that one is at
+// least declared, and this one is help text with nothing behind it.
+"--no_pp_hash                                                                \n"
+"  Ignore PP offsets when computing subgraph hashes.                         \n"
+// Shorebird lists five more flags at this point, in this order:
 // --dump_object_pool_link_data, --dump_blobs, --dump_object_pool,
 // --dump_class_table and --disassemble. They are deliberately NOT listed here,
 // because this binary does not implement them, and a help text advertising a
 // flag the parser rejects is worse than one that is short.
 //
 // The omission is pinned rather than left to memory:
-// analyze_snapshot_help_check.sh takes their --help, deletes exactly those six
+// analyze_snapshot_help_check.sh takes their --help, deletes exactly those five
 // blocks, and requires what is left to equal ours byte for byte. Every line
 // above is therefore checked against theirs on every run, and what is missing
 // is a number that has to shrink deliberately.
 //
-// None of the six is small. --dump_object_pool_link_data and --no_pp_hash need
+// None of the five is small. --dump_object_pool_link_data needs
 // op_subgraph_hash, a private subsystem this tree does not have --
 // ObjectPoolLinkInfo::WriteToStream is already here and byte-verified against
 // their files, so what is missing is the producer, not the format.
