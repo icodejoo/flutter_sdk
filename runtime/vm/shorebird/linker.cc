@@ -158,6 +158,130 @@ std::vector<intptr_t> ShorebirdLinker::ComputeClassTableMapping(
   return mapping;
 }
 
+// Shorebird's object pool mapper, transcribed from
+// InitializeWithObjectPoolLinkInfo. Same shape as the class table's, plus the
+// middle stage that one does not have.
+//
+//   0x10019d728  stage 1 reads LinkedValue<uword>: base @+0x00, patch @+0x08,
+//                stride 0x10
+//   0x10019d72c  cmp #8 / ccmp #8 -- a pair is skipped unless BOTH sides are
+//                at least 8. The pool's first eight slots are fixed.
+//   0x10019d7c0  stage 2 walks ObjectPoolLinkInfo's own index list, as int32
+//   0x10019d7cc  it loads mapping[i] AND mapping[i + 1] together
+//   0x10019d7d0  both unmapped -> nothing to derive, skip
+//   0x10019d7dc  both mapped   -> nothing to do, skip
+//   0x10019d7f0  mapping[i] known    -> mapping[i + 1] = mapping[i] + 1
+//   0x10019d80c  mapping[i+1] known  -> mapping[i]     = mapping[i + 1] - 1
+//   0x10019d888  stage 3 over entries still holding -1
+//   0x10019d894  ...but first, is this index part of a constrained pair?
+//   0x10019d930  if so, find two ADJACENT free slots and take both, count 2
+//   0x10019d8c0  otherwise the ordinary lowest-free search
+//
+// This is what the 385 trailing indices in their object pool link info are for,
+// and the count settles it: 292 of them had exactly one side already mapped
+// after stage 1, which is the number their report prints.
+std::vector<intptr_t> ShorebirdLinker::ComputeObjectPoolMapping(
+    const std::vector<PoolIndexPair>& link_results,
+    const std::vector<int32_t>& pair_constraints,
+    intptr_t num_pool_entries,
+    MappingCounts* counts) {
+  ASSERT(counts != nullptr);
+  ASSERT(num_pool_entries >= 0);
+
+  std::vector<intptr_t> mapping(static_cast<size_t>(num_pool_entries), -1);
+  std::vector<bool> taken;
+
+  // Claims `index`, growing the bitmap on demand as both of their sites do.
+  auto claim = [&taken](intptr_t index) {
+    if (index >= static_cast<intptr_t>(taken.size())) {
+      taken.resize(static_cast<size_t>(index) + 1, false);
+    }
+    taken[static_cast<size_t>(index)] = true;
+  };
+  auto is_taken = [&taken](intptr_t index) {
+    return index < static_cast<intptr_t>(taken.size()) &&
+           taken[static_cast<size_t>(index)];
+  };
+
+  counts->link_results = static_cast<intptr_t>(link_results.size());
+
+  // Stage 1.
+  for (const PoolIndexPair& pair : link_results) {
+    if (pair.base_index < kFirstMappablePoolIndex ||
+        pair.patch_index < kFirstMappablePoolIndex) {
+      continue;
+    }
+    if (pair.patch_index >= num_pool_entries) continue;
+    mapping[static_cast<size_t>(pair.patch_index)] = pair.base_index;
+    claim(pair.base_index);
+    counts->from_link_results++;
+  }
+
+  // Stage 2. Each constraint says slots i and i + 1 stay adjacent, so one
+  // known side fixes the other. Nothing is derivable when both are unknown,
+  // and nothing is needed when both are known.
+  for (int32_t raw : pair_constraints) {
+    const intptr_t i = static_cast<intptr_t>(raw);
+    if (i < 0 || i + 1 >= num_pool_entries) continue;
+
+    const intptr_t a = mapping[static_cast<size_t>(i)];
+    const intptr_t b = mapping[static_cast<size_t>(i) + 1];
+    if ((a == -1) == (b == -1)) continue;
+
+    if (a == -1) {
+      mapping[static_cast<size_t>(i)] = b - 1;
+      claim(b - 1);
+    } else {
+      mapping[static_cast<size_t>(i) + 1] = a + 1;
+      claim(a + 1);
+    }
+    counts->from_pair_constraints++;
+  }
+
+  // Which indices participate in a constraint, so stage 3 can tell whether an
+  // unmapped slot needs a neighbour reserved alongside it. Theirs rescans the
+  // list linearly per entry (0x10019d8a4); this is the same predicate.
+  std::vector<bool> constrained(static_cast<size_t>(num_pool_entries), false);
+  for (int32_t raw : pair_constraints) {
+    const intptr_t i = static_cast<intptr_t>(raw);
+    if (i < 0 || i + 1 >= num_pool_entries) continue;
+    constrained[static_cast<size_t>(i)] = true;
+    constrained[static_cast<size_t>(i) + 1] = true;
+  }
+
+  // Stage 3.
+  intptr_t cursor = -1;
+  for (size_t i = 0; i < mapping.size(); i++) {
+    if (mapping[i] != -1) continue;
+
+    if (constrained[i] && i + 1 < mapping.size() && mapping[i + 1] == -1) {
+      // Both halves are still unmapped, so they have to land adjacent. Search
+      // for the first index at or after the cursor whose successor is free too.
+      intptr_t first = cursor + 1;
+      while (is_taken(first) || is_taken(first + 1)) first++;
+      mapping[i] = first;
+      claim(first);
+      mapping[i + 1] = first + 1;
+      claim(first + 1);
+      cursor = first + 1;
+      // Their counter advances by two here (w21 = 2 at 0x10019da68) and the
+      // loop index skips the slot just filled.
+      counts->from_backfill += 2;
+      i++;
+      continue;
+    }
+
+    intptr_t index = cursor + 1;
+    while (is_taken(index)) index++;
+    mapping[i] = index;
+    claim(index);
+    cursor = index;
+    counts->from_backfill++;
+  }
+
+  return mapping;
+}
+
 void ShorebirdLinker::InitializeWithFieldTableLinkInfo(
     std::unique_ptr<FieldTableLinkInfo> base) {
   // ASSERT string from their binary: "base_field_table_ == nullptr"

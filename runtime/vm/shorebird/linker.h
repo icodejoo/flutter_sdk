@@ -132,6 +132,29 @@ class ShorebirdLinker {
       intptr_t num_patch_cids,
       MappingCounts* counts);
 
+  // Shorebird's object pool mapper, decoded from
+  // InitializeWithObjectPoolLinkInfo at 0x10019d6e8..0x10019da88. Unlike the
+  // class table's, this one has all three stages: its pair-constraint counter
+  // is written at 0x10019d828 and their report shows it reaching 292.
+  //
+  // `link_results` is their vector<LinkedValue<uword>> -- a base index then a
+  // patch index, 16 bytes -- and `pair_constraints` is ObjectPoolLinkInfo's own
+  // index list, which the mapper reads at 0x10019d7c0.
+  struct PoolIndexPair {
+    intptr_t base_index;
+    intptr_t patch_index;
+  };
+
+  static std::vector<intptr_t> ComputeObjectPoolMapping(
+      const std::vector<PoolIndexPair>& link_results,
+      const std::vector<int32_t>& pair_constraints,
+      intptr_t num_pool_entries,
+      MappingCounts* counts);
+
+  // Pool slots below this are never mapped: their stage 1 skips a pair unless
+  // both sides are >= 8 (0x10019d72c, a cmp/ccmp against 8).
+  static constexpr intptr_t kFirstMappablePoolIndex = 8;
+
   // Accessors for tests and diagnostics. Return raw pointers — ownership stays
   // with the linker.
   const ClassTableLinkInfo* base_class_table() const {
