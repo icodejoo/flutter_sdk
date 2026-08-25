@@ -480,4 +480,114 @@ VM_UNIT_TEST_CASE(ClassTableMapping_NoPairsBackfillsEverything) {
   }
 }
 
+
+// The object pool mapper. Its middle stage is the one the class table mapper
+// does not have, and it is what the 385 trailing indices in their object pool
+// link info are for: each index i asserts that pool slots i and i + 1 stay
+// adjacent, so a known side fixes the unknown one.
+
+VM_UNIT_TEST_CASE(ObjectPoolMapping_PairConstraintDerivesTheMissingSide) {
+  // Slot 10 is paired with base 20 outright. The constraint on (10, 11) then
+  // forces slot 11 to base 21 without any link result mentioning it, and the
+  // constraint on (12, 13) works the other way: 13 is known, 12 follows.
+  const std::vector<ShorebirdLinker::PoolIndexPair> pairs = {
+      {20, 10}, {31, 13},
+  };
+  const std::vector<int32_t> constraints = {10, 12};
+  ShorebirdLinker::MappingCounts counts;
+  const std::vector<intptr_t> mapping = ShorebirdLinker::ComputeObjectPoolMapping(
+      pairs, constraints, 16, &counts);
+
+  EXPECT_EQ(static_cast<intptr_t>(2), counts.from_link_results);
+  EXPECT_EQ(static_cast<intptr_t>(2), counts.from_pair_constraints);
+
+  EXPECT_EQ(static_cast<intptr_t>(20), mapping[10]);
+  EXPECT_EQ(static_cast<intptr_t>(21), mapping[11]);  // derived forwards
+  EXPECT_EQ(static_cast<intptr_t>(30), mapping[12]);  // derived backwards
+  EXPECT_EQ(static_cast<intptr_t>(31), mapping[13]);
+}
+
+// A constraint with neither side known has nothing to derive, and a constraint
+// with both sides known has nothing to do. Both must be skipped without
+// touching the counter -- otherwise the reported 292 would be 385.
+VM_UNIT_TEST_CASE(ObjectPoolMapping_PairConstraintSkipsBothKnownAndBothUnknown) {
+  const std::vector<ShorebirdLinker::PoolIndexPair> pairs = {
+      {20, 10}, {21, 11},           // both sides of the (10, 11) constraint
+  };
+  const std::vector<int32_t> constraints = {10, 12};  // (12, 13) has neither
+  ShorebirdLinker::MappingCounts counts;
+  const std::vector<intptr_t> mapping = ShorebirdLinker::ComputeObjectPoolMapping(
+      pairs, constraints, 16, &counts);
+
+  EXPECT_EQ(static_cast<intptr_t>(0), counts.from_pair_constraints);
+  EXPECT_EQ(static_cast<intptr_t>(20), mapping[10]);
+  EXPECT_EQ(static_cast<intptr_t>(21), mapping[11]);
+}
+
+// Their stage 1 requires both sides to be at least 8 (cmp/ccmp against 8 at
+// 0x10019d72c). The pool's first eight slots are fixed, so a pair naming one
+// is not a mapping to record.
+VM_UNIT_TEST_CASE(ObjectPoolMapping_SkipsPairsBelowTheFixedSlots) {
+  const std::vector<ShorebirdLinker::PoolIndexPair> pairs = {
+      {7, 10},   // base below 8
+      {20, 3},   // patch below 8
+      {21, 11},  // both fine
+  };
+  ShorebirdLinker::MappingCounts counts;
+  const std::vector<intptr_t> mapping =
+      ShorebirdLinker::ComputeObjectPoolMapping(pairs, {}, 16, &counts);
+
+  EXPECT_EQ(static_cast<intptr_t>(3), counts.link_results);
+  EXPECT_EQ(static_cast<intptr_t>(1), counts.from_link_results);
+  EXPECT_EQ(static_cast<intptr_t>(21), mapping[11]);
+  // Slot 10 was not mapped by the skipped pair, so it backfilled instead.
+  EXPECT(mapping[10] != 7);
+}
+
+// When both halves of a constraint reach backfill unmapped they must land
+// adjacent, which needs two consecutive free slots rather than the lowest one.
+// Theirs counts two for that (w21 = 2 at 0x10019da68).
+VM_UNIT_TEST_CASE(ObjectPoolMapping_BackfillKeepsConstrainedPairsAdjacent) {
+  // Bases 9 and 11 are claimed, which leaves 8 and 10 free but neither with a
+  // free successor. A search for "the lowest free index" would take 8 and then
+  // have to break the pair; theirs looks for the first index whose successor is
+  // also free, which is 12.
+  const std::vector<ShorebirdLinker::PoolIndexPair> pairs = {{9, 8}, {11, 9}};
+  const std::vector<int32_t> constraints = {10};
+  ShorebirdLinker::MappingCounts counts;
+  const std::vector<intptr_t> mapping = ShorebirdLinker::ComputeObjectPoolMapping(
+      pairs, constraints, 13, &counts);
+
+  EXPECT_EQ(static_cast<intptr_t>(9), mapping[8]);
+  EXPECT_EQ(static_cast<intptr_t>(11), mapping[9]);
+  // Adjacent, and specifically past the two singleton gaps at 8 and 10.
+  EXPECT_EQ(static_cast<intptr_t>(12), mapping[10]);
+  EXPECT_EQ(static_cast<intptr_t>(13), mapping[11]);
+  // Two slots filled by one visit, counted as two.
+  EXPECT_EQ(static_cast<intptr_t>(11), counts.from_backfill);
+}
+
+// Nothing may be handed out twice, across all three stages at once. Every count
+// above can be satisfied by a mapper that aliases, so this is checked directly.
+VM_UNIT_TEST_CASE(ObjectPoolMapping_NoBaseIndexIsUsedTwice) {
+  const std::vector<ShorebirdLinker::PoolIndexPair> pairs = {
+      {20, 10}, {31, 13}, {9, 8},
+  };
+  const std::vector<int32_t> constraints = {10, 12, 14};
+  ShorebirdLinker::MappingCounts counts;
+  const std::vector<intptr_t> mapping = ShorebirdLinker::ComputeObjectPoolMapping(
+      pairs, constraints, 20, &counts);
+
+  std::vector<bool> seen;
+  for (intptr_t index : mapping) {
+    EXPECT(index >= 0);
+    if (static_cast<intptr_t>(seen.size()) <= index) seen.resize(index + 1, false);
+    EXPECT(!seen[index]);
+    seen[index] = true;
+  }
+  EXPECT_EQ(static_cast<intptr_t>(20), counts.from_link_results +
+                                           counts.from_pair_constraints +
+                                           counts.from_backfill);
+}
+
 }  // namespace dart

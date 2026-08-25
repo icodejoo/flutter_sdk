@@ -47,7 +47,7 @@ VM_UNIT_TEST_CASE(ObjectPoolLinkInfo_RoundTrip) {
   codes.emplace_back(a, a, std::vector<uintptr_t>{1420},
                      std::vector<uintptr_t>{7, 9});
 
-  const ObjectPoolLinkInfo in(codes, std::vector<uintptr_t>{25, 27, 1405},
+  const ObjectPoolLinkInfo in(codes, std::vector<int32_t>{25, 27, 1405},
                               /*num_pool_entries=*/1421);
 
   intptr_t bytes = 0;
@@ -59,8 +59,8 @@ VM_UNIT_TEST_CASE(ObjectPoolLinkInfo_RoundTrip) {
   EXPECT(out->codes()[0] == codes[0]);
   EXPECT(out->codes()[1] == codes[1]);
   EXPECT(out->codes()[2] == codes[2]);
-  EXPECT_EQ(static_cast<size_t>(3), out->indices().size());
-  EXPECT_EQ(static_cast<uintptr_t>(1405), out->indices()[2]);
+  EXPECT_EQ(static_cast<size_t>(3), out->pair_constraints().size());
+  EXPECT_EQ(static_cast<int32_t>(1405), out->pair_constraints()[2]);
   EXPECT_EQ(static_cast<intptr_t>(1421), out->num_pool_entries());
 }
 
@@ -117,7 +117,7 @@ VM_UNIT_TEST_CASE(ObjectPoolLinkInfo_DeclinesTruncatedInput) {
   std::vector<CodeInfo> codes;
   codes.emplace_back(h, h, std::vector<uintptr_t>{1, 2},
                      std::vector<uintptr_t>{3});
-  const ObjectPoolLinkInfo in(codes, std::vector<uintptr_t>{4}, 99);
+  const ObjectPoolLinkInfo in(codes, std::vector<int32_t>{4}, 99);
 
   MallocWriteStream out(/*initial_size=*/256);
   in.WriteToStream(&out);

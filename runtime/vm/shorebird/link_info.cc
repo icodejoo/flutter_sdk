@@ -450,15 +450,23 @@ std::unique_ptr<ObjectPoolLinkInfo> ObjectPoolLinkInfo::ReadFromStream(
     codes.push_back(std::move(info));
   }
 
-  std::vector<uintptr_t> indices;
-  if (!ReadIndexVector(stream, &indices)) return nullptr;
+  // Their element type is int32_t (the mapper indexes this with
+  // `ldrsw ... lsl #2`), but the wire form is the same unsigned varint list.
+  std::vector<uintptr_t> raw;
+  if (!ReadIndexVector(stream, &raw)) return nullptr;
+  std::vector<int32_t> pair_constraints;
+  pair_constraints.reserve(raw.size());
+  for (uintptr_t v : raw) {
+    if (v > static_cast<uintptr_t>(kMaxInt32)) return nullptr;
+    pair_constraints.push_back(static_cast<int32_t>(v));
+  }
 
   if (stream->PendingBytes() <= 0) return nullptr;
   const intptr_t num_pool_entries = stream->ReadUnsigned<intptr_t>();
   if (num_pool_entries < 0) return nullptr;
 
   return std::unique_ptr<ObjectPoolLinkInfo>(new ObjectPoolLinkInfo(
-      std::move(codes), std::move(indices), num_pool_entries));
+      std::move(codes), std::move(pair_constraints), num_pool_entries));
 }
 
 void ObjectPoolLinkInfo::WriteToStream(BaseWriteStream* stream) const {
@@ -469,7 +477,11 @@ void ObjectPoolLinkInfo::WriteToStream(BaseWriteStream* stream) const {
     WriteIndexVector(stream, info.self_pp_indices_);
     WriteIndexVector(stream, info.subgraph_pp_indices_);
   }
-  WriteIndexVector(stream, indices_);
+  stream->WriteUnsigned<intptr_t>(
+      static_cast<intptr_t>(pair_constraints_.size()));
+  for (int32_t v : pair_constraints_) {
+    stream->WriteUnsigned<intptr_t>(static_cast<intptr_t>(v));
+  }
   // Trailing, like the class and field tables' sizes.
   stream->WriteUnsigned<intptr_t>(num_pool_entries_);
 }
