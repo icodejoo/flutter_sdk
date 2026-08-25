@@ -590,4 +590,180 @@ VM_UNIT_TEST_CASE(ObjectPoolMapping_NoBaseIndexIsUsedTwice) {
                                            counts.from_backfill);
 }
 
+// ---------------------------------------------------------------------------
+// ObjectPoolMappingsAggregator
+//
+// Their fixture cannot reach any of this: every matched group in it is 1:1 and
+// every index pair is a bijection, so each inner vote map holds exactly one
+// candidate and the greedy never rejects anything. The report stays at
+// 1121/1113/292/16 whether the arbitration is weighted voting or the
+// size==1 filter this replaced. These tests are therefore the only thing
+// standing between the aggregator and a silent reversion to the old
+// behaviour -- shorebird_info_check.sh would not notice.
+// ---------------------------------------------------------------------------
+
+// The whole point of a score: a candidate with more weight behind it wins even
+// though both are legal mappings. A first-past-the-post implementation, or one
+// that dropped the weight and counted votes, passes only by accident here --
+// the two candidates have equal vote *counts* and differ only in weight.
+VM_UNIT_TEST_CASE(ObjectPoolAggregator_HigherScoreWins) {
+  ObjectPoolMappingsAggregator aggregator;
+  aggregator.AddVote(100, 7, 0.25);
+  aggregator.AddVote(100, 9, 0.5);
+
+  EXPECT_EQ(static_cast<intptr_t>(9), aggregator.GetBestMapping(100));
+}
+
+// Ties go to the identity mapping -- the comparator's third clause, `a.first ==
+// patch_index`, read off 0x10019f234. Both candidates carry the same score, so
+// only that clause can decide, and the answer must not depend on which one the
+// hash table happened to yield first.
+VM_UNIT_TEST_CASE(ObjectPoolAggregator_TiePrefersTheIdentityMapping) {
+  ObjectPoolMappingsAggregator aggregator;
+  aggregator.AddVote(42, 17, 0.5);
+  aggregator.AddVote(42, 42, 0.5);
+
+  EXPECT_EQ(static_cast<intptr_t>(42), aggregator.GetBestMapping(42));
+}
+
+// Votes accumulate rather than overwrite: 0x10019ca50-0x10019ca58 is an
+// ldr/fadd/str, not a plain str. Three small contributions must out-weigh one
+// larger single one.
+VM_UNIT_TEST_CASE(ObjectPoolAggregator_VotesAccumulate) {
+  ObjectPoolMappingsAggregator aggregator;
+  aggregator.AddVote(5, 11, 0.2);
+  aggregator.AddVote(5, 11, 0.2);
+  aggregator.AddVote(5, 11, 0.2);
+  aggregator.AddVote(5, 13, 0.5);
+
+  EXPECT_EQ(static_cast<intptr_t>(11), aggregator.GetBestMapping(5));
+}
+
+// used_ is never cleared between calls, so a base index handed to one patch
+// index is unavailable to every later one. The second call here has the same
+// single best candidate as the first and must fall through to its runner-up.
+VM_UNIT_TEST_CASE(ObjectPoolAggregator_InjectivityIsGlobalAcrossCalls) {
+  ObjectPoolMappingsAggregator aggregator;
+  aggregator.AddVote(1, 50, 0.9);
+  aggregator.AddVote(2, 50, 0.9);
+  aggregator.AddVote(2, 60, 0.1);
+
+  EXPECT_EQ(static_cast<intptr_t>(50), aggregator.GetBestMapping(1));
+  EXPECT_EQ(static_cast<intptr_t>(60), aggregator.GetBestMapping(2));
+  EXPECT_EQ(static_cast<intptr_t>(2), aggregator.used_count());
+}
+
+// Every candidate already taken, and a key with no votes at all, both yield the
+// sentinel their caller checks with `cmn x19, #0x1`. The second case also pins
+// the operator[] behaviour: an absent key default-inserts an empty map instead
+// of being a miss, so it must not crash or return a stale answer.
+VM_UNIT_TEST_CASE(ObjectPoolAggregator_ExhaustedAndUnknownKeysReturnNoMapping) {
+  ObjectPoolMappingsAggregator aggregator;
+  aggregator.AddVote(1, 50, 0.9);
+  aggregator.AddVote(2, 50, 0.9);
+
+  EXPECT_EQ(static_cast<intptr_t>(50), aggregator.GetBestMapping(1));
+  EXPECT_EQ(ObjectPoolMappingsAggregator::kNoMapping,
+            aggregator.GetBestMapping(2));
+  EXPECT_EQ(ObjectPoolMappingsAggregator::kNoMapping,
+            aggregator.GetBestMapping(9999));
+  // The rejected candidate was not recorded a second time.
+  EXPECT_EQ(static_cast<intptr_t>(1), aggregator.used_count());
+}
+
+// An ambiguous group -- two code objects sharing one op_subgraph_hash_ -- is
+// voted on, not dropped. The filter this replaced returned nothing at all for
+// input shaped like this, so a reversion turns the expectation below into an
+// empty vector.
+VM_UNIT_TEST_CASE(ObjectPoolLinkResults_AmbiguousGroupsAreVotedOnNotDropped) {
+  const ObjectPoolLinkInfo base({CodeInfo("selfA", "sub", {8}, {8}),
+                                 CodeInfo("selfB", "sub", {9}, {9})},
+                                {}, 16);
+  const ObjectPoolLinkInfo patch({CodeInfo("selfA", "sub", {8}, {8}),
+                                  CodeInfo("selfB", "sub", {9}, {9})},
+                                 {}, 16);
+
+  const std::vector<ShorebirdLinker::PoolIndexPair> results =
+      ShorebirdLinker::ComputeObjectPoolLinkResults(base, patch);
+
+  // Two patch indices, each resolved. The old size==1 filter yielded zero.
+  EXPECT_EQ(static_cast<intptr_t>(2),
+            static_cast<intptr_t>(results.size()));
+  for (const auto& pair : results) {
+    EXPECT_EQ(pair.base_index, pair.patch_index);
+  }
+}
+
+// The index vector is subgraph_pp_indices_ while the base subgraph group
+// exists, not self_pp_indices_. The two vectors disagree here, so an
+// implementation reading the wrong one produces the wrong pairs rather than
+// merely a differently-spelled right answer.
+VM_UNIT_TEST_CASE(ObjectPoolLinkResults_UsesSubgraphIndicesWhenBaseGroupExists) {
+  const ObjectPoolLinkInfo base({CodeInfo("self", "sub", {8}, {9})}, {}, 16);
+  const ObjectPoolLinkInfo patch({CodeInfo("self", "sub", {10}, {11})}, {}, 16);
+
+  const std::vector<ShorebirdLinker::PoolIndexPair> results =
+      ShorebirdLinker::ComputeObjectPoolLinkResults(base, patch);
+
+  EXPECT_EQ(static_cast<intptr_t>(1), static_cast<intptr_t>(results.size()));
+  // subgraph_pp_indices_: base 9 -> patch 11. self_pp_indices_ would say 8/10.
+  EXPECT_EQ(static_cast<intptr_t>(9), results[0].base_index);
+  EXPECT_EQ(static_cast<intptr_t>(11), results[0].patch_index);
+}
+
+// The weight is 1.0/(base_group.size() + patch_group.size()), and this is the
+// only test that can tell that from "one vote per pairing".
+//
+// It exists because the obvious negative control -- replace the weight with a
+// constant -- left every other test in this file green. Score and event count
+// normally move together: a group contributes |base| * |patch| votes of weight
+// 1/(|base| + |patch|), so the score is just the count divided by the sum, and
+// the bigger group usually wins either way. The two groups below are chosen to
+// break that tie:
+//
+//   group A: 2 base x 2 patch = 4 events, weight 1/4 -> 1.000   <- wins
+//   group B: 1 base x 5 patch = 5 events, weight 1/6 -> 0.833
+//
+// Counting events picks B (5 > 4); scoring picks A. An implementation that
+// drops the divisor therefore maps patch index 20 to base 40 instead of 30.
+VM_UNIT_TEST_CASE(ObjectPoolLinkResults_WeightIsNormalisedByGroupSize) {
+  const ObjectPoolLinkInfo base({CodeInfo("b1", "A", {}, {30}),
+                                 CodeInfo("b2", "A", {}, {30}),
+                                 CodeInfo("b3", "B", {}, {40})},
+                                {}, 64);
+  const ObjectPoolLinkInfo patch({CodeInfo("p1", "A", {}, {20}),
+                                  CodeInfo("p2", "A", {}, {20}),
+                                  CodeInfo("p3", "B", {}, {20}),
+                                  CodeInfo("p4", "B", {}, {20}),
+                                  CodeInfo("p5", "B", {}, {20}),
+                                  CodeInfo("p6", "B", {}, {20}),
+                                  CodeInfo("p7", "B", {}, {20})},
+                                 {}, 64);
+
+  const std::vector<ShorebirdLinker::PoolIndexPair> results =
+      ShorebirdLinker::ComputeObjectPoolLinkResults(base, patch);
+
+  EXPECT_EQ(static_cast<intptr_t>(1), static_cast<intptr_t>(results.size()));
+  EXPECT_EQ(static_cast<intptr_t>(20), results[0].patch_index);
+  EXPECT_EQ(static_cast<intptr_t>(30), results[0].base_index);
+}
+
+// A patch subgraph hash the base does not have falls back to matching by
+// self_hash_, and from that point the group reads self_pp_indices_ instead.
+// The two index vectors disagree so that the switch is observable.
+VM_UNIT_TEST_CASE(ObjectPoolLinkResults_SelfHashFallbackSwitchesIndexVector) {
+  const ObjectPoolLinkInfo base(
+      {CodeInfo("shared", "base_only_sub", {12}, {13})}, {}, 16);
+  const ObjectPoolLinkInfo patch(
+      {CodeInfo("shared", "patch_only_sub", {14}, {15})}, {}, 16);
+
+  const std::vector<ShorebirdLinker::PoolIndexPair> results =
+      ShorebirdLinker::ComputeObjectPoolLinkResults(base, patch);
+
+  EXPECT_EQ(static_cast<intptr_t>(1), static_cast<intptr_t>(results.size()));
+  // self_pp_indices_ on both sides, because the fallback fired.
+  EXPECT_EQ(static_cast<intptr_t>(12), results[0].base_index);
+  EXPECT_EQ(static_cast<intptr_t>(14), results[0].patch_index);
+}
+
 }  // namespace dart
