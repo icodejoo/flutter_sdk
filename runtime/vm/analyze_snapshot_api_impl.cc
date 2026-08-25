@@ -341,7 +341,19 @@ void SnapshotAnalyzer::DumpCode(const Code& code) {
                    thread_->isolate_group()->object_store(), code)) {
       js_.PrintProperty("name", stub_name);
     } else {
-      UNREACHABLE();
+      // Upstream asserts this is unreachable. It is reachable on our own AOT
+      // snapshots: four Code objects, eight bytes each, with a null owner, that
+      // are neither in VM_STUB_CODE_LIST nor isolate-specific copies. Aborting
+      // the whole dump over them makes analyze_snapshot useless against every
+      // snapshot we produce, so they get the name Dart itself gives them.
+      //
+      // ⚠️ This is a fallback, not a diagnosis. Why our snapshots contain them
+      // and Shorebird's visibly do not is still open -- their dump never
+      // reaches this branch, so what they would print here is not observable,
+      // and this name is ours. Our own Shorebird stubs are NOT the explanation:
+      // ResumeOnCPU, RunDartOnCPU and the rest are all in VM_STUB_CODE_LIST and
+      // are named through it. Checked, because they were the obvious suspects.
+      js_.PrintProperty("name", code.Name());
     }
   }
 }
