@@ -511,24 +511,50 @@ void Assembler::LoadWordFromPoolIndex(Register dst,
                                       Register pp) {
   ASSERT((pp != PP) || constant_pool_allowed());
   ASSERT(dst != pp);
-  Operand op;
   // PP is _un_tagged on ARM64.
   const uint32_t offset = target::ObjectPool::element_offset(index);
-  const uint32_t upper20 = offset & 0xfffff000;
-  if (Address::CanHoldOffset(offset)) {
-    ldr(dst, Address(pp, offset));
-  } else if (Operand::CanHold(upper20, kXRegSizeInBits, &op) ==
-             Operand::Immediate) {
-    const uint32_t lower12 = offset & 0x00000fff;
-    ASSERT(Address::CanHoldOffset(lower12));
-    add(dst, pp, op);
-    ldr(dst, Address(dst, lower12));
+  // Shorebird: padded to a fixed footprint so that renumbering the pool never
+  // moves the code around it. See PadLoadStore.
+  //
+  // ⚠️ Precompiled mode only, and that gate is OURS. The padding exists so the
+  // object pool editor can renumber entries without moving code, which is only
+  // ever done to an AOT snapshot; in JIT mode it would cost two words per pool
+  // access and buy nothing. Their gen_snapshot is precompiler-only, so whether
+  // their JIT build pads is not observable from anything here.
+  //
+  // The gate is no longer load bearing for correctness. It used to be: the
+  // InstructionPattern decoders read these sequences back from a fixed backward
+  // distance, so padding crashed unoptimized code loudly, in
+  // IL_IndirectStaticCall_SerializationRoundTrip and
+  // IsolateReload_ShapeChange_Const_AddSlot. Those decoders now step over the
+  // padding -- SkipBackOverObjectPoolLoadPadding in instructions_arm64.cc --
+  // which is where their build has to handle it too: all 2299 PP loads in their
+  // own snapshot are followed by nop,nop, including the ones inside call
+  // sequences, which is precisely the fixed-distance case.
+  const auto emit = [&]() {
+        Operand op;
+        const uint32_t upper20 = offset & 0xfffff000;
+        if (Address::CanHoldOffset(offset)) {
+          ldr(dst, Address(pp, offset));
+        } else if (Operand::CanHold(upper20, kXRegSizeInBits, &op) ==
+                   Operand::Immediate) {
+          const uint32_t lower12 = offset & 0x00000fff;
+          ASSERT(Address::CanHoldOffset(lower12));
+          add(dst, pp, op);
+          ldr(dst, Address(dst, lower12));
+        } else {
+          const uint16_t offset_low = Utils::Low16Bits(offset);
+          const uint16_t offset_high = Utils::High16Bits(offset);
+          movz(dst, Immediate(offset_low), 0);
+          movk(dst, Immediate(offset_high), 1);
+          ldr(dst, Address(pp, dst));
+        }
+  };
+  if (FLAG_precompiled_mode) {
+    PadLoadStore(emit, pp, static_cast<int32_t>(offset), kEightBytes,
+                 Address::Offset);
   } else {
-    const uint16_t offset_low = Utils::Low16Bits(offset);
-    const uint16_t offset_high = Utils::High16Bits(offset);
-    movz(dst, Immediate(offset_low), 0);
-    movk(dst, Immediate(offset_high), 1);
-    ldr(dst, Address(pp, dst));
+    emit();
   }
 }
 
@@ -537,24 +563,33 @@ void Assembler::StoreWordToPoolIndex(Register src,
                                      Register pp) {
   ASSERT((pp != PP) || constant_pool_allowed());
   ASSERT(src != pp);
-  Operand op;
   // PP is _un_tagged on ARM64.
   const uint32_t offset = target::ObjectPool::element_offset(index);
-  const uint32_t upper20 = offset & 0xfffff000;
-  if (Address::CanHoldOffset(offset)) {
-    str(src, Address(pp, offset));
-  } else if (Operand::CanHold(upper20, kXRegSizeInBits, &op) ==
-             Operand::Immediate) {
-    const uint32_t lower12 = offset & 0x00000fff;
-    ASSERT(Address::CanHoldOffset(lower12));
-    add(TMP, pp, op);
-    str(src, Address(TMP, lower12));
+  // Shorebird: see LoadWordFromPoolIndex, including the precompiled-mode gate.
+  const auto emit = [&]() {
+        Operand op;
+        const uint32_t upper20 = offset & 0xfffff000;
+        if (Address::CanHoldOffset(offset)) {
+          str(src, Address(pp, offset));
+        } else if (Operand::CanHold(upper20, kXRegSizeInBits, &op) ==
+                   Operand::Immediate) {
+          const uint32_t lower12 = offset & 0x00000fff;
+          ASSERT(Address::CanHoldOffset(lower12));
+          add(TMP, pp, op);
+          str(src, Address(TMP, lower12));
+        } else {
+          const uint16_t offset_low = Utils::Low16Bits(offset);
+          const uint16_t offset_high = Utils::High16Bits(offset);
+          movz(TMP, Immediate(offset_low), 0);
+          movk(TMP, Immediate(offset_high), 1);
+          str(src, Address(pp, TMP));
+        }
+  };
+  if (FLAG_precompiled_mode) {
+    PadLoadStore(emit, pp, static_cast<int32_t>(offset), kEightBytes,
+                 Address::Offset);
   } else {
-    const uint16_t offset_low = Utils::Low16Bits(offset);
-    const uint16_t offset_high = Utils::High16Bits(offset);
-    movz(TMP, Immediate(offset_low), 0);
-    movk(TMP, Immediate(offset_high), 1);
-    str(src, Address(pp, TMP));
+    emit();
   }
 }
 
@@ -566,45 +601,56 @@ void Assembler::LoadDoubleWordFromPoolIndex(Register lower,
   ASSERT(constant_pool_allowed());
   ASSERT(lower != PP && upper != PP);
 
-  Operand op;
   // PP is _un_tagged on ARM64.
   const uint32_t offset = target::ObjectPool::element_offset(index);
-  const uint32_t upper20 = offset & 0xfffff000;
-  const uint32_t lower12 = offset & 0x00000fff;
-  if (Address::CanHoldOffset(offset, Address::PairOffset)) {
-    ldp(lower, upper, Address(PP, offset, Address::PairOffset));
-  } else if (Operand::CanHold(offset, kXRegSizeInBits, &op) ==
-             Operand::Immediate) {
-    add(TMP, PP, op);
-    ldp(lower, upper, Address(TMP, 0, Address::PairOffset));
-  } else if (Operand::CanHold(upper20, kXRegSizeInBits, &op) ==
-                 Operand::Immediate &&
-             Address::CanHoldOffset(lower12, Address::PairOffset)) {
-    add(TMP, PP, op);
-    ldp(lower, upper, Address(TMP, lower12, Address::PairOffset));
-  } else if (Utils::IsUint(24, offset)) {
-    const uint32_t lower12 = offset & 0xfff;
-    const uint32_t higher12 = offset & 0xfff000;
+  // Shorebird: see LoadWordFromPoolIndex, including the precompiled-mode gate.
+  // This one is always PP-relative, so the padding applies whenever the gate is
+  // open.
+  const auto emit = [&]() {
+        Operand op;
+        const uint32_t upper20 = offset & 0xfffff000;
+        const uint32_t lower12 = offset & 0x00000fff;
+        if (Address::CanHoldOffset(offset, Address::PairOffset)) {
+          ldp(lower, upper, Address(PP, offset, Address::PairOffset));
+        } else if (Operand::CanHold(offset, kXRegSizeInBits, &op) ==
+                   Operand::Immediate) {
+          add(TMP, PP, op);
+          ldp(lower, upper, Address(TMP, 0, Address::PairOffset));
+        } else if (Operand::CanHold(upper20, kXRegSizeInBits, &op) ==
+                       Operand::Immediate &&
+                   Address::CanHoldOffset(lower12, Address::PairOffset)) {
+          add(TMP, PP, op);
+          ldp(lower, upper, Address(TMP, lower12, Address::PairOffset));
+        } else if (Utils::IsUint(24, offset)) {
+          const uint32_t low12 = offset & 0xfff;
+          const uint32_t higher12 = offset & 0xfff000;
 
-    Operand op_high, op_low;
-    bool ok = Operand::CanHold(higher12, kXRegSizeInBits, &op_high) ==
-                  Operand::Immediate &&
-              Operand::CanHold(lower12, kXRegSizeInBits, &op_low) ==
-                  Operand::Immediate;
-    RELEASE_ASSERT(ok);
+          Operand op_high, op_low;
+          bool ok = Operand::CanHold(higher12, kXRegSizeInBits, &op_high) ==
+                        Operand::Immediate &&
+                    Operand::CanHold(low12, kXRegSizeInBits, &op_low) ==
+                        Operand::Immediate;
+          RELEASE_ASSERT(ok);
 
-    add(TMP, PP, op_high);
-    add(TMP, TMP, op_low);
-    ldp(lower, upper, Address(TMP, 0, Address::PairOffset));
-  } else if (Utils::IsUint(32, offset)) {
-    const uint16_t offset_low = Utils::Low16Bits(offset);
-    const uint16_t offset_high = Utils::High16Bits(offset);
-    movz(TMP, Immediate(offset_low), 0);
-    movk(TMP, Immediate(offset_high), 1);
-    add(TMP, TMP, Operand(PP));
-    ldp(lower, upper, Address(TMP, 0, Address::PairOffset));
+          add(TMP, PP, op_high);
+          add(TMP, TMP, op_low);
+          ldp(lower, upper, Address(TMP, 0, Address::PairOffset));
+        } else if (Utils::IsUint(32, offset)) {
+          const uint16_t offset_low = Utils::Low16Bits(offset);
+          const uint16_t offset_high = Utils::High16Bits(offset);
+          movz(TMP, Immediate(offset_low), 0);
+          movk(TMP, Immediate(offset_high), 1);
+          add(TMP, TMP, Operand(PP));
+          ldp(lower, upper, Address(TMP, 0, Address::PairOffset));
+        } else {
+          UNIMPLEMENTED();
+        }
+  };
+  if (FLAG_precompiled_mode) {
+    PadLoadStore(emit, PP, static_cast<int32_t>(offset), kEightBytes,
+                 Address::PairOffset);
   } else {
-    UNIMPLEMENTED();
+    emit();
   }
 }
 

@@ -2024,6 +2024,12 @@ class Assembler : public AssemblerBase {
   // and the trailing bound is 13 bytes, so the footprint is three instructions.
   static constexpr intptr_t kObjectPoolLoadStoreMinInstructionCount = 3;
 
+  // The reverse decoders in instructions_arm64.cc have to step back over the
+  // padding this emits, and they cannot see this header. Keep the two numbers
+  // from drifting apart.
+  static_assert(kObjectPoolLoadStoreMinInstructionCount - 1 ==
+                Instr::kMaxObjectPoolLoadPaddingInstructions);
+
   void PadLoadStore(std::function<void()> emit,
                     Register base,
                     int32_t offset,

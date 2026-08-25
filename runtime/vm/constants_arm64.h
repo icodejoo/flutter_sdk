@@ -1377,6 +1377,17 @@ class Instr {
 
   static constexpr int32_t kNopInstruction = HINT;  // hint #0 === nop.
 
+  // Shorebird: an object pool load is topped up with NOPs to a fixed footprint
+  // of Assembler::kObjectPoolLoadStoreMinInstructionCount words, so that
+  // renumbering a pool index can never move the code around it. At most one
+  // fewer than that many words are padding, which is what the reverse decoders
+  // in instructions_arm64.cc have to step back over.
+  //
+  // The assembler's constant lives in a compiler-side header that the AOT
+  // runtime does not build, so it is restated here; assembler_arm64.h
+  // static_asserts the two against each other.
+  static constexpr intptr_t kMaxObjectPoolLoadPaddingInstructions = 2;
+
   // Reserved brk and hlt instruction codes.
   static constexpr int32_t kBreakPointCode = 0xdeb0;  // For breakpoint.
   static constexpr int32_t kSimulatorBreakCode =
