@@ -306,6 +306,8 @@ vm_sources = [
   "sim_transition.h",
   "sim_bridge.cc",
   "sim_bridge.h",
+  "shorebird/field_hasher.cc",
+  "shorebird/field_hasher.h",
   "shorebird/link_info.cc",
   "shorebird/link_info.h",
   "shorebird/wrapper.cc",
