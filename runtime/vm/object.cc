@@ -16213,7 +16213,11 @@ ObjectPoolPtr ObjectPool::NewFromBuilder(
     auto type = entry.type();
     auto patchable = entry.patchable();
     auto snapshot_behavior = entry.snapshot_behavior();
-    result.SetTypeAt(i, type, patchable, snapshot_behavior);
+    // flutter_hot_patcher: the pair mark has to come across too. Theirs does
+    // this by copying the whole entry_bits byte verbatim (gen_snapshot
+    // 0x10015d86c `ldrb w9,[x9,#0x10]` / 0x10015d880 `strb w9,[x10,#0xf]`).
+    result.SetTypeAt(i, type, patchable, snapshot_behavior,
+                     entry.pair_position());
     if (type == EntryType::kTaggedObject) {
       result.SetObjectAt(i, *entry.obj_);
     } else {
@@ -16233,17 +16237,22 @@ void ObjectPool::CopyInto(compiler::ObjectPoolBuilder* builder) const {
     auto type = TypeAt(i);
     auto patchable = PatchableAt(i);
     auto snapshot_behavior = SnapshotBehaviorAt(i);
+    // flutter_hot_patcher: copying a pool into a builder must not drop the
+    // pair mark -- the two slots still have to stay adjacent afterwards.
+    auto pair_position = PairPositionAt(i);
     switch (type) {
       case compiler::ObjectPoolBuilderEntry::kTaggedObject: {
         compiler::ObjectPoolBuilderEntry entry(&Object::ZoneHandle(ObjectAt(i)),
-                                               patchable, snapshot_behavior);
+                                               patchable, snapshot_behavior,
+                                               pair_position);
         builder->AddObject(entry);
         break;
       }
       case compiler::ObjectPoolBuilderEntry::kImmediate:
       case compiler::ObjectPoolBuilderEntry::kNativeFunction: {
         compiler::ObjectPoolBuilderEntry entry(RawValueAt(i), type, patchable,
-                                               snapshot_behavior);
+                                               snapshot_behavior,
+                                               pair_position);
         builder->AddObject(entry);
         break;
       }

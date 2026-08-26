@@ -3511,7 +3511,8 @@ class ObjectPoolDeserializationCluster : public DeserializationCluster {
               kResetToSwitchableCallMissEntryPoint:
             pool.SetTypeAt(j, ObjectPool::EntryType::kImmediate,
                            ObjectPool::Patchability::kPatchable,
-                           ObjectPool::SnapshotBehavior::kSnapshotable);
+                           ObjectPool::SnapshotBehavior::kSnapshotable,
+                           pool.PairPositionAt(j));
             pool.SetRawValueAt(j, switchable_call_miss_entry_point);
             break;
 #endif

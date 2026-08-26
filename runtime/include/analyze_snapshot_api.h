@@ -51,6 +51,22 @@ void Dart_ComputeDDTable(const Dart_SnapshotAnalyzerInformation& info,
                          char** out,
                          intptr_t* out_len);
 
+// flutter_hot_patcher: Shorebird's --dump_object_pool_link_data, the binary
+// ObjectPoolLinkInfo their linker consumes as --base_op_link_data /
+// --patch_op_link_data. Their symbol is
+//   dart::snapshot_analyzer::Dart_DumpObjectPool(char**, long*)
+// -- it takes no info struct because everything it needs is on the Thread.
+void Dart_DumpObjectPool(const Dart_SnapshotAnalyzerInformation& info,
+                         char** out,
+                         intptr_t* out_len);
+
+// flutter_hot_patcher: Shorebird's --dump_object_pool, the same
+// ObjectPoolLinkInfo rendered as JSON plus one entry per pool slot. Their
+// symbol is Dart_DumpObjectPoolAsJson(char**, long*).
+void Dart_DumpObjectPoolAsJson(const Dart_SnapshotAnalyzerInformation& info,
+                               char** out,
+                               intptr_t* out_len);
+
 }  // namespace snapshot_analyzer
 }  // namespace dart
 

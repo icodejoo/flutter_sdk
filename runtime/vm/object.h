@@ -5689,6 +5689,7 @@ class ObjectPool : public Object {
   using EntryType = compiler::ObjectPoolBuilderEntry::EntryType;
   using Patchability = compiler::ObjectPoolBuilderEntry::Patchability;
   using SnapshotBehavior = compiler::ObjectPoolBuilderEntry::SnapshotBehavior;
+  using PairPosition = compiler::ObjectPoolBuilderEntry::PairPosition;
   using TypeBits = compiler::ObjectPoolBuilderEntry::TypeBits;
   using PatchableBit = compiler::ObjectPoolBuilderEntry::PatchableBit;
   using SnapshotBehaviorBits =
@@ -5745,6 +5746,16 @@ class ObjectPool : public Object {
     return SnapshotBehaviorBits::decode(untag()->entry_bits()[index]);
   }
 
+  // flutter_hot_patcher: Shorebird's pair mark, carried through serialization
+  // in the entry bits. Their GetObjectPoolLinkInfo reads exactly this and
+  // reports every index whose value is kPairFirst (analyze_snapshot
+  // 0x10024cc2c-0x10024cc40: `and w9,w9,#3; cmp w9,#1`).
+  PairPosition PairPositionAt(intptr_t index) const {
+    ASSERT((index >= 0) && (index <= Length()));
+    return compiler::ObjectPoolBuilderEntry::DecodePairPosition(
+        untag()->entry_bits()[index]);
+  }
+
   static uint8_t EncodeBits(EntryType type,
                             Patchability patchable,
                             SnapshotBehavior snapshot_behavior) {
@@ -5755,9 +5766,13 @@ class ObjectPool : public Object {
   void SetTypeAt(intptr_t index,
                  EntryType type,
                  Patchability patchable,
-                 SnapshotBehavior snapshot_behavior) const {
+                 SnapshotBehavior snapshot_behavior,
+                 PairPosition pair_position =
+                     compiler::ObjectPoolBuilderEntry::kNotInPair) const {
     ASSERT(index >= 0 && index <= Length());
-    const uint8_t bits = EncodeBits(type, patchable, snapshot_behavior);
+    const uint8_t bits =
+        EncodeBits(type, patchable, snapshot_behavior) |
+        compiler::ObjectPoolBuilderEntry::EncodePairPosition(pair_position);
     StoreNonPointer(&untag()->entry_bits()[index], bits);
   }
 
