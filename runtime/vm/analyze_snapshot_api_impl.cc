@@ -8,6 +8,7 @@
 #include <set>
 #include <sstream>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "include/analyze_snapshot_api.h"
@@ -19,8 +20,10 @@
 #include <algorithm>
 #include <string>
 #include <vector>
+#include "vm/datastream.h"
 #include "vm/object.h"
 #include "vm/object_store.h"
+#include "vm/shorebird/cascade_limiter.h"
 #include "vm/shorebird/link_info.h"
 #include "vm/image_snapshot.h"
 #include "vm/snapshot.h"
@@ -898,8 +901,9 @@ static intptr_t Ordinal(std::map<intptr_t, intptr_t>* seen,
   return next;
 }
 
-// One scan, three outputs. self_hash, the pool references and the field table
-// references all come from the same walk over the same instructions.
+// One scan, four outputs. self_hash, the pool references, the field table
+// references and the external branch targets all come from the same walk over
+// the same instructions.
 //
 // ⚠️ This is deliberate rather than tidy-minded. self_pp used to be produced by
 // a second, independent scan, and it had silently fallen behind: it recognised
@@ -910,6 +914,15 @@ struct ShorebirdCodeFacts {
   std::string self_hash;
   std::vector<intptr_t> pool_indices;   // first-seen order
   std::vector<intptr_t> field_indices;  // first-seen order
+  // Targets of `b`/`bl` instructions that land OUTSIDE this function, as byte
+  // offsets relative to its own payload start (so they can be negative).
+  // Resolving one to a function needs the whole table, which is why the edge
+  // set is built separately, in ShorebirdCallGraph below.
+  //
+  // These come for free: the hash already has to tell an external branch from a
+  // local one, because it encodes the former as an ordinal and the latter as a
+  // bare marker.
+  std::vector<intptr_t> external_targets;  // first-seen order
 };
 
 ShorebirdCodeFacts ComputeShorebirdCodeFacts(const uint8_t* code,
@@ -1037,6 +1050,7 @@ ShorebirdCodeFacts ComputeShorebirdCodeFacts(const uint8_t* code,
   facts.self_hash = Sha1HexOf(stream.data(), stream.size());
   facts.pool_indices = std::move(pool_order);
   facts.field_indices = std::move(field_order);
+  facts.external_targets = std::move(external_order);
   return facts;
 }
 
@@ -1152,6 +1166,58 @@ void CollectAllCodes(
   }
 }
 
+// The direct call graph, one sorted callee list per entry.
+//
+// An edge u -> v exists exactly when u contains a `b` or `bl` whose target
+// leaves u and lands inside v. That is not a guess about what their `callees`
+// field means -- it is measured against it: on their own base.so this predicate
+// reproduces all 1380 callee sets exactly, 3629 of 3629 edges, with nothing
+// extra and nothing missing (dd_table_model.py, stage 1).
+//
+// ⚠️ Encoding forms covered: the two unconditional immediate branches only, both
+// of which satisfy `w & 0x7C000000 == 0x14000000`. Conditional branches, cbz /
+// tbz and the register-indirect `blr` are deliberately NOT edges, and the
+// 3629/3629 match is what says they need not be -- a compiler does not reach
+// another function with `b.eq`.
+//
+// Requires `codes` to be sorted by offset, which CollectAllCodes leaves it.
+std::vector<std::vector<intptr_t>> ShorebirdCallGraph(
+    const std::vector<CodeEntry>& codes,
+    const std::vector<ShorebirdCodeFacts>& facts) {
+  const intptr_t n = static_cast<intptr_t>(codes.size());
+  std::vector<std::vector<intptr_t>> callees(n);
+  for (intptr_t u = 0; u < n; u++) {
+    std::set<intptr_t> edges;
+    for (intptr_t rel : facts[u].external_targets) {
+      const intptr_t target = codes[u].offset + rel;
+      // Upper bound on offset, then step back one: the entry that could contain
+      // the target is the last one starting at or before it.
+      auto it = std::upper_bound(codes.begin(), codes.end(), target,
+                                 [](intptr_t value, const CodeEntry& e) {
+                                   return value < e.offset;
+                                 });
+      if (it == codes.begin()) continue;
+      --it;
+      if (target >= it->offset + it->size) continue;  // padding between entries
+      edges.insert(it->index_in_entries);
+    }
+    callees[u].assign(edges.begin(), edges.end());
+  }
+  return callees;
+}
+
+// Whether a function has an identity to key a DD table entry on: the owner is a
+// Function, or it is an allocation stub. Type-test stubs and the owner-less
+// stubs do not, even though many of them do have callers.
+//
+// This is the same partition print_dd_function_identity_to uses, derived
+// independently from a row count there and from a table's entry count here, and
+// both come out at 1179 + 87.
+bool ShorebirdHasIdentity(const std::string& name) {
+  return name.rfind("[Optimized]", 0) == 0 ||
+         name.rfind("[Stub] Allocate ", 0) == 0;
+}
+
 }  // namespace
 
 // Dumps Shorebird-compatible analyze_snapshot JSON (--shorebird mode).
@@ -1229,6 +1295,75 @@ void Dart_DumpClassTableAsJson(const Dart_SnapshotAnalyzerInformation& info,
   table->WriteDebugInfoToBuffer(out, out_len);
 }
 
+// Shorebird's `--compute_dd_table=<file>`: which functions go in the DD table,
+// under a byte budget given by `--dd_max_bytes` (their own error message names
+// the default, 10000).
+//
+// The algorithm is `CascadeLimiter`, from their private
+// `runtime/vm/shorebird/cascade_limiter.cc`; see cascade_limiter.h for what was
+// read out of the disassembly and what is our own encoding.
+//
+// ⚠️ INTERFACE DEVIATION, stated rather than hidden. Their exported symbol is
+//   Dart_ComputeDDTable(char**, long*, char**, long*, long long, char const*,
+//                       long)
+// -- two output buffers, a budget, and one input buffer. We attribute only the
+// budget and one output pair with any confidence, so rather than invent roles
+// for the other four parameters this follows the shape of the neighbouring
+// entry points in this file. Same class of known deviation as LinkOracle's
+// Install() and the DDFunctionIdentity class name.
+void Dart_ComputeDDTable(const Dart_SnapshotAnalyzerInformation& info,
+                         int64_t max_bytes,
+                         char** out,
+                         intptr_t* out_len) {
+  Thread* thread = Thread::Current();
+  IsolateGroup* ig = thread->isolate_group();
+  DARTSCOPE(thread);
+
+  const uintptr_t isolate_instr_base =
+      reinterpret_cast<uintptr_t>(info.vm_isolate_instructions);
+
+  std::vector<CodeEntry> codes;
+  {
+    SafepointReadRwLocker ml(thread, ig->program_lock());
+    CollectAllCodes(ig, isolate_instr_base, codes);
+  }
+
+  const intptr_t n = static_cast<intptr_t>(codes.size());
+  std::vector<ShorebirdCodeFacts> facts;
+  facts.reserve(n);
+  std::vector<int64_t> sizes(n);
+  std::vector<std::string> hashes(n);
+  for (intptr_t i = 0; i < n; i++) {
+    facts.push_back(ComputeShorebirdCodeFacts(codes[i].payload, codes[i].size));
+    sizes[i] = static_cast<int64_t>(codes[i].size);
+    // An empty hash is how CascadeLimiter::Run is told a node is ineligible;
+    // see the note in cascade_limiter.h. The other half of eligibility ("has a
+    // caller") it derives from the graph itself.
+    if (ShorebirdHasIdentity(codes[i].name)) {
+      hashes[i] = facts[i].self_hash;
+    }
+  }
+
+  const std::vector<std::vector<intptr_t>> callees =
+      ShorebirdCallGraph(codes, facts);
+  std::unordered_map<int64_t, std::unordered_set<int64_t>> adjacency;
+  for (intptr_t u = 0; u < n; u++) {
+    if (callees[u].empty()) continue;
+    adjacency[u].insert(callees[u].begin(), callees[u].end());
+  }
+
+  const std::vector<int64_t> selected =
+      CascadeLimiter::Run(adjacency, sizes, hashes, n, max_bytes);
+  const std::vector<CascadeLimiterEntry> entries =
+      CascadeLimiter::BuildEntries(selected, sizes, hashes);
+
+  MallocWriteStream stream(/*initial_size=*/64 * KB);
+  CascadeLimiter::WriteEntries(&stream, entries);
+  *out_len = stream.bytes_written();
+  *out = reinterpret_cast<char*>(malloc(*out_len));
+  memcpy(*out, stream.buffer(), *out_len);
+}
+
 void Dart_DumpSnapshotInformationShorebirdAsJson(
     const Dart_SnapshotAnalyzerInformation& info,
     char** out,
@@ -1236,7 +1371,7 @@ void Dart_DumpSnapshotInformationShorebirdAsJson(
   Thread* thread = Thread::Current();
   IsolateGroup* ig = thread->isolate_group();
   DARTSCOPE(thread);
-  
+
   const uintptr_t isolate_instr_base =
       reinterpret_cast<uintptr_t>(info.vm_isolate_instructions);
   
@@ -1257,18 +1392,27 @@ void Dart_DumpSnapshotInformationShorebirdAsJson(
   js.PrintfProperty("isolate_instructions", "%p", info.vm_isolate_instructions);
   js.CloseObject();
   
+  // One scan up front, because the callee edges need every entry's targets
+  // resolved against every entry's extent.
+  std::vector<ShorebirdCodeFacts> all_facts;
+  all_facts.reserve(codes.size());
+  for (const auto& entry : codes) {
+    all_facts.push_back(ComputeShorebirdCodeFacts(entry.payload, entry.size));
+  }
+  const std::vector<std::vector<intptr_t>> callees =
+      ShorebirdCallGraph(codes, all_facts);
+
   // functions array
   js.OpenArray("functions");
-  for (const auto& entry : codes) {
+  for (intptr_t ci = 0; ci < static_cast<intptr_t>(codes.size()); ci++) {
+    const auto& entry = codes[ci];
     js.OpenObject();
     js.PrintProperty("name", entry.name.c_str());
     js.PrintProperty64("index_in_entries", entry.index_in_entries);
     js.PrintProperty64("offset", entry.offset);
     js.PrintProperty64("size", entry.size);
-    
-    // Compute SHA-1 hash of instruction bytes
-    const ShorebirdCodeFacts facts =
-        ComputeShorebirdCodeFacts(entry.payload, entry.size);
+
+    const ShorebirdCodeFacts& facts = all_facts[ci];
     js.PrintProperty("self_hash", facts.self_hash.c_str());
     // subgraph_hash and op_subgraph_hash are DELIBERATELY ABSENT. They
     // accumulate over the callee walk, which is unsolved -- see
@@ -1299,20 +1443,29 @@ void Dart_DumpSnapshotInformationShorebirdAsJson(
     js.OpenArray("self_field_table");
     for (intptr_t slot : facts.field_indices) js.PrintValue64(slot);
     js.CloseArray();
-    // subgraph_pp, self_selectors, subgraph_selectors,
-    // subgraph_field_table and callees are DELIBERATELY ABSENT, for the same
-    // reason the subgraph hashes are: we cannot compute them, and emitting a
-    // plausible value is worse than emitting nothing.
+    // callees is now computed, and unlike the other absentees it is checked
+    // against theirs rather than merely plausible: on their own base.so the
+    // `b`/`bl` predicate ShorebirdCallGraph uses reproduces all 1380 of their
+    // callee sets, 3629 of 3629 edges, nothing extra and nothing missing.
+    // Ascending, which is the order theirs come out in.
+    js.OpenArray("callees");
+    for (intptr_t callee : callees[ci]) js.PrintValue64(callee);
+    js.CloseArray();
+    // subgraph_pp, self_selectors, subgraph_selectors and subgraph_field_table
+    // are DELIBERATELY ABSENT, for the same reason the subgraph hashes are: we
+    // cannot compute them, and emitting a plausible value is worse than
+    // emitting nothing.
     //
     // subgraph_pp was a copy of self_pp, which is wrong -- the subgraph list
-    // has to include what the callees touch. The other five were hardcoded
+    // has to include what the callees touch. The other four were hardcoded
     // empty arrays, which a consumer reads as "this function has none" rather
     // than "we did not compute this".
     //
     // Measured on the one consumer that exists: tools/linker.py reads only
     // name, offset, size and subgraph_hash, so unlike the hashes these were not
     // live bad data -- but the shape is identical and a future consumer would
-    // have no way to tell. They come back when the callee walk exists.
+    // have no way to tell. They come back when the subgraph walk exists; having
+    // callees is a prerequisite for that walk, not the walk itself.
     js.CloseObject();
   }
   js.CloseArray();

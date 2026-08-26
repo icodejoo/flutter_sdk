@@ -44,6 +44,15 @@ void Dart_DumpBlobs(const Dart_SnapshotAnalyzerInformation& info,
                     char** out,
                     intptr_t* out_len);
 
+// flutter_hot_patcher: Shorebird's --compute_dd_table. `max_bytes` is their
+// --dd_max_bytes, whose default their own error message names as 10000. The one
+// place this deviates from their exported signature is spelled out at the
+// definition in analyze_snapshot_api_impl.cc.
+void Dart_ComputeDDTable(const Dart_SnapshotAnalyzerInformation& info,
+                         int64_t max_bytes,
+                         char** out,
+                         intptr_t* out_len);
+
 }  // namespace snapshot_analyzer
 }  // namespace dart
 

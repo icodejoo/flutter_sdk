@@ -136,16 +136,21 @@ class CallbackFile {
   void* handle_ = nullptr;
 };
 
+}  // namespace
+
 // Strings are length-prefixed, then one signed varint per character. Characters
 // <= 63 therefore occupy a single byte and letters occupy two.
+//
+// Visible outside this file rather than kept file-local because
+// cascade_limiter.cc writes the same container encoding. A second copy of this
+// loop is exactly the kind of thing that drifts silently -- self_pp already cost
+// this file a round that way.
 void WriteString(BaseWriteStream* stream, const std::string& s) {
   stream->WriteUnsigned<intptr_t>(static_cast<intptr_t>(s.size()));
   for (char c : s) {
     stream->Write<int32_t>(static_cast<int32_t>(c));
   }
 }
-
-}  // namespace
 
 void ClassTableLinkInfo::WriteToStream(BaseWriteStream* stream) const {
   stream->WriteUnsigned<intptr_t>(static_cast<intptr_t>(classes_.size()));
