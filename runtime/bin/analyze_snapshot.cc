@@ -26,17 +26,32 @@ namespace bin {
 // `strings`). analyze_snapshot_help_check.sh diffs the two help texts, so
 // documenting a flag they leave undocumented would register there as a
 // divergence.
+// flutter_hot_patcher: --dump_object_pool_link_data is a STRING option and
+// --dump_object_pool is a BOOL one. Measured against their own binary, because
+// the string table cannot answer this -- task 18 established that --sdk_version
+// is registered and has no bare-name string either:
+//
+//   theirs --dump_object_pool_link_data      -> Unrecognized flags: ...
+//   theirs --dump_object_pool_link_data=P    -> Snapshot file does not exist
+//   theirs --dump_object_pool_link_data=     -> Empty value for option ...
+//   theirs --dump_object_pool                -> Snapshot file does not exist
+//   theirs --dump_object_pool=P              -> Non-empty value for option ...
+//
+// So unlike --no_pp_hash neither of these is a dead flag: both are registered,
+// and the first carries its own output path instead of using --out.
 #define STRING_OPTIONS_LIST(V)                                                 \
   V(out, out_path)                                                             \
   V(compute_dd_table, compute_dd_table_path)                                   \
-  V(dd_max_bytes, dd_max_bytes_arg)
+  V(dd_max_bytes, dd_max_bytes_arg)                                            \
+  V(dump_object_pool_link_data, dump_object_pool_link_data_path)
 
 #define BOOL_OPTIONS_LIST(V)                                                   \
   V(help, help)                                                                \
   V(sdk_version, sdk_version)                                                  \
   V(shorebird, shorebird_mode)                                                 \
   V(dump_class_table, dump_class_table)                                        \
-  V(dump_blobs, dump_blobs)
+  V(dump_blobs, dump_blobs)                                                    \
+  V(dump_object_pool, dump_object_pool)
 
 #define STRING_OPTION_DEFINITION(flag, variable)                               \
   static const char* variable = nullptr;                                       \
@@ -85,33 +100,28 @@ static void PrintUsage() {
 // least declared, and this one is help text with nothing behind it.
 "--no_pp_hash                                                                \n"
 "  Ignore PP offsets when computing subgraph hashes.                         \n"
+"--dump_object_pool_link_data                                                \n"
+"  Dump object pool link data as a binary file                               \n"
 "--dump_blobs                                                                \n"
 "  Dump the four snapshot regions as a single concatenated blob.             \n"
 "  Used by Shorebird's patch tool for avoiding Mach-O/ELF differences.       \n"
+"--dump_object_pool                                                          \n"
+"  Dump the object pool as JSON for debugging.                               \n"
 "--dump_class_table                                                          \n"
 "  Dump the class table as JSON for debugging.                               \n"
-// Shorebird lists four more flags at this point, in this order:
-// --dump_object_pool_link_data, --dump_blobs, --dump_object_pool
-// and --disassemble. They are deliberately NOT listed here,
-// because this binary does not implement them, and a help text advertising a
-// flag the parser rejects is worse than one that is short.
+// Shorebird lists one more flag at this point, --disassemble. It is
+// deliberately NOT listed here, because this binary does not implement it, and
+// a help text advertising a flag the parser rejects is worse than one that is
+// short.
 //
 // The omission is pinned rather than left to memory:
-// analyze_snapshot_help_check.sh takes their --help, deletes exactly those four
-// blocks, and requires what is left to equal ours byte for byte. Every line
+// analyze_snapshot_help_check.sh takes their --help, deletes exactly that
+// block, and requires what is left to equal ours byte for byte. Every line
 // above is therefore checked against theirs on every run, and what is missing
 // is a number that has to shrink deliberately.
 //
-// --dump_object_pool_link_data and --dump_object_pool both need
-// op_subgraph_hash, a private subsystem this tree does not have. Its
-// reconstruction stands at 1185 of 1380 functions and the remainder needs the
-// call graph walked, which is why it is not simply a matter of more effort --
-// see SUBGRAPH_HASHER_RECON.md in the research tree. ObjectPoolLinkInfo's own
-// encoder is implemented and byte-verified against their files, so what is
-// missing there is the producer, not the format.
-//
-// --dump_blobs needs the four region sizes, which
-// Dart_SnapshotAnalyzerInformation does not carry.
+// --disassemble collides with the VM's own flag of the same name; an earlier
+// attempt to register it was reverted for that reason.
 "If omitting [<vm-flags>] the VM parsing the snapshot is created with the    \n"
 "following default flags:                                                    \n"
 "--enable_mirrors=false                                                      \n"
@@ -211,7 +221,13 @@ int RunAnalyzer(int argc, char** argv) {
   // convenience: theirs is invoked exactly that way
   //   analyze_snapshot --compute_dd_table=base.ddtable base.so
   // and requiring --out here would reject a command line theirs accepts.
-  if (out_path == nullptr && compute_dd_table_path == nullptr) {
+  // --dump_object_pool_link_data joins them for the same reason: their own
+  // pipeline invokes it as
+  //   analyze_snapshot --dump_object_pool_link_data=base.op base.so
+  // with no --out at all. Measured -- that command line succeeds against their
+  // binary, and it is the one dd_pipeline.sh in the research tree drives.
+  if (out_path == nullptr && compute_dd_table_path == nullptr &&
+      dump_object_pool_link_data_path == nullptr) {
     Syslog::PrintErr("No output path provided.\n");
     return kErrorExitCode;
   }
@@ -310,9 +326,19 @@ int RunAnalyzer(int argc, char** argv) {
     WriteFile(compute_dd_table_path, dd, dd_len);
     free(dd);
   }
+  // Same shape: --dump_object_pool_link_data carries its own path.
+  if (dump_object_pool_link_data_path != nullptr) {
+    char* op = nullptr;
+    intptr_t op_len = 0;
+    Dart_DumpObjectPool(info, &op, &op_len);
+    WriteFile(dump_object_pool_link_data_path, op, op_len);
+    free(op);
+  }
   if (out_path != nullptr) {
     if (dump_blobs) {
       Dart_DumpBlobs(info, &out, &out_len);
+    } else if (dump_object_pool) {
+      Dart_DumpObjectPoolAsJson(info, &out, &out_len);
     } else if (dump_class_table) {
       Dart_DumpClassTableAsJson(info, &out, &out_len);
     } else if (shorebird_mode) {

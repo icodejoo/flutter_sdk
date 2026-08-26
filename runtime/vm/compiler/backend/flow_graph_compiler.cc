@@ -2849,10 +2849,21 @@ void FlowGraphCompiler::GenerateTTSCall(const InstructionSource& source,
   // (see runtime/vm/runtime_entry.cc:TypeCheck).  It will use pattern matching
   // on the call site to find out at which pool index the destination name is
   // located.
+  // flutter_hot_patcher: the adjacency the ASSERT below states is exactly what
+  // Shorebird's pair marks record, so the linker can keep the two slots
+  // together when it remaps a patch's pool. See ObjectPoolBuilderEntry's
+  // PairPosition. This site is not directly disassembled -- their
+  // GenerateTTSCall is fully inlined and has no symbol -- but it is the only
+  // producer of the (null, dst_name) shape, and on their own base.so 287 of
+  // the 385 kPairFirst entries are a null tagged object followed by a string.
   const intptr_t sub_type_cache_index = __ object_pool_builder().AddObject(
-      Object::null_object(), compiler::ObjectPoolBuilderEntry::kPatchable);
+      Object::null_object(), compiler::ObjectPoolBuilderEntry::kPatchable,
+      compiler::ObjectPoolBuilderEntry::kSnapshotable,
+      compiler::ObjectPoolBuilderEntry::kPairFirst);
   const intptr_t dst_name_index = __ object_pool_builder().AddObject(
-      dst_name, compiler::ObjectPoolBuilderEntry::kPatchable);
+      dst_name, compiler::ObjectPoolBuilderEntry::kPatchable,
+      compiler::ObjectPoolBuilderEntry::kSnapshotable,
+      compiler::ObjectPoolBuilderEntry::kPairSecond);
   ASSERT((sub_type_cache_index + 1) == dst_name_index);
   ASSERT(__ constant_pool_allowed());
 

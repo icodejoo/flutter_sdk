@@ -3458,7 +3458,16 @@ class ObjectPoolDeserializationCluster : public DeserializationCluster {
 #if defined(DART_PRECOMPILED_RUNTIME)
           case ObjectPool::SnapshotBehavior::
               kResetToSwitchableCallMissEntryPoint:
-            pool->untag()->entry_bits()[j] = immediate_bits;
+            // flutter_hot_patcher: keep the pair mark. This slot is the FIRST
+            // half of a switchable call's (stub, data) pair, and rewriting it
+            // to a bare immediate here would erase the very constraint the
+            // linker needs. Their own dump shows these six entries as
+            // kImmediate ("(unknown)") AND still listed in `pairs`.
+            pool->untag()->entry_bits()[j] =
+                immediate_bits |
+                compiler::ObjectPoolBuilderEntry::EncodePairPosition(
+                    compiler::ObjectPoolBuilderEntry::DecodePairPosition(
+                        entry_bits));
             entry.raw_value_ =
                 static_cast<intptr_t>(switchable_call_miss_entry_point);
             continue;

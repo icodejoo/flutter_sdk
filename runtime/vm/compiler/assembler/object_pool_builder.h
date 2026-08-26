@@ -62,7 +62,47 @@ struct ObjectPoolBuilderEntry {
     kImmediate128,
   };
 
+  // flutter_hot_patcher: Shorebird's pair marker.
+  //
+  // Several code sequences need two pool slots to stay ADJACENT -- the
+  // `ASSERT((x_index + 1) == y_index)` sites in the flow graph compiler. Their
+  // linker has to keep those two slots together when it remaps a patch's pool
+  // onto a base's, so the constraint has to survive into the snapshot. It does,
+  // as two bits per entry, and `analyze_snapshot --dump_object_pool_link_data`
+  // reports every index carrying kPairFirst.
+  //
+  // 🔑 Read out of their binaries, not invented:
+  //   * the LAYOUT below is confirmed three independent times --
+  //     `ObjectPool::NewFromBuilder` tests the type with `and #0xc; cmp #4`
+  //     (gen_snapshot 0x10015d884), `Dart_DumpObjectPoolAsJson` decodes it with
+  //     `ubfx w8,w8,#2,#2` (analyze_snapshot 0x10024e128), and
+  //     `ObjectPoolBuilder::AddObject` splits a kImmediate128 into entries whose
+  //     entry_bits are the constants 0x11 and 0x12 (gen_snapshot 0x100255684 /
+  //     0x1002556a4). Type at bits 2..3 and this field at bits 0..1 is the only
+  //     reading consistent with all three.
+  //   * the VALUES come from the same three places: 0x11/0x12 are (first,
+  //     second) of the kImmediate128 split, `LoadNativeEntry` builds an entry
+  //     with entry_bits 0x9 = (first, kNativeFunction, kPatchable)
+  //     (0x10024e68c), and `EmitInstanceCallAOT` writes 0x05/0x65 then 0x06
+  //     (0x10027e23c / 0x10027e258).
+  //
+  // ⚠️ 32-bit targets keep the upstream layout. Their eight bits are already
+  // full there (kImmediate64 pushes EntryType to four bits) and analyze_snapshot
+  // is 64-bit only -- SUPPORT_ANALYZE_SNAPSHOT requires TARGET_ARCH_IS_64_BIT --
+  // so nothing can read a 32-bit pool's pair marks anyway. What their own
+  // 32-bit build does here is not observable from anything we have.
+  enum PairPosition {
+    kNotInPair = 0,
+    kPairFirst,
+    kPairSecond,
+  };
+
+#if defined(TARGET_ARCH_IS_32_BIT)
   using TypeBits = BitField<uint8_t, EntryType, 0, 4>;
+#else
+  using PairBits = BitField<uint8_t, PairPosition, 0, 2>;
+  using TypeBits = BitField<uint8_t, EntryType, PairBits::kNextBit, 2>;
+#endif
   using PatchableBit = BitField<uint8_t, Patchability, TypeBits::kNextBit, 1>;
   using SnapshotBehaviorBits =
       BitField<uint8_t, SnapshotBehavior, PatchableBit::kNextBit, 3>;
@@ -70,31 +110,60 @@ struct ObjectPoolBuilderEntry {
   static inline uint8_t EncodeTraits(
       EntryType type,
       Patchability patchable,
-      SnapshotBehavior snapshot_behavior = SnapshotBehavior::kSnapshotable) {
+      SnapshotBehavior snapshot_behavior = SnapshotBehavior::kSnapshotable,
+      PairPosition pair_position = kNotInPair) {
     return TypeBits::encode(type) | PatchableBit::encode(patchable) |
            PatchableBit::encode(patchable) |
-           SnapshotBehaviorBits::encode(snapshot_behavior);
+           SnapshotBehaviorBits::encode(snapshot_behavior) |
+           EncodePairPosition(pair_position);
+  }
+
+  static inline uint8_t EncodePairPosition(PairPosition pair_position) {
+#if defined(TARGET_ARCH_IS_32_BIT)
+    return 0;
+#else
+    return PairBits::encode(pair_position);
+#endif
+  }
+
+  static inline PairPosition DecodePairPosition(uint8_t entry_bits) {
+#if defined(TARGET_ARCH_IS_32_BIT)
+    return kNotInPair;
+#else
+    return PairBits::decode(entry_bits);
+#endif
   }
 
   ObjectPoolBuilderEntry() : imm128_(), entry_bits_(0), equivalence_() {}
   ObjectPoolBuilderEntry(const Object* obj,
                          Patchability patchable,
-                         SnapshotBehavior snapshot_behavior = kSnapshotable)
-      : ObjectPoolBuilderEntry(obj, obj, patchable, snapshot_behavior) {}
+                         SnapshotBehavior snapshot_behavior = kSnapshotable,
+                         PairPosition pair_position = kNotInPair)
+      : ObjectPoolBuilderEntry(obj,
+                               obj,
+                               patchable,
+                               snapshot_behavior,
+                               pair_position) {}
   ObjectPoolBuilderEntry(const Object* obj,
                          const Object* eqv,
                          Patchability patchable,
-                         SnapshotBehavior snapshot_behavior = kSnapshotable)
+                         SnapshotBehavior snapshot_behavior = kSnapshotable,
+                         PairPosition pair_position = kNotInPair)
       : obj_(obj),
-        entry_bits_(EncodeTraits(kTaggedObject, patchable, snapshot_behavior)),
+        entry_bits_(EncodeTraits(kTaggedObject,
+                                 patchable,
+                                 snapshot_behavior,
+                                 pair_position)),
         equivalence_(eqv) {}
   ObjectPoolBuilderEntry(
       uword value,
       EntryType info,
       Patchability patchable,
-      SnapshotBehavior snapshot_behavior = SnapshotBehavior::kSnapshotable)
+      SnapshotBehavior snapshot_behavior = SnapshotBehavior::kSnapshotable,
+      PairPosition pair_position = kNotInPair)
       : imm_(value),
-        entry_bits_(EncodeTraits(info, patchable, snapshot_behavior)),
+        entry_bits_(
+            EncodeTraits(info, patchable, snapshot_behavior, pair_position)),
         equivalence_() {}
 #if defined(ARCH_IS_32_BIT)
   ObjectPoolBuilderEntry(uint64_t value, EntryType info, Patchability patchable)
@@ -112,6 +181,16 @@ struct ObjectPoolBuilderEntry {
   EntryType type() const { return TypeBits::decode(entry_bits_); }
 
   Patchability patchable() const { return PatchableBit::decode(entry_bits_); }
+
+  PairPosition pair_position() const {
+    return DecodePairPosition(entry_bits_);
+  }
+
+  void set_pair_position(PairPosition pair_position) {
+#if !defined(TARGET_ARCH_IS_32_BIT)
+    entry_bits_ = PairBits::update(pair_position, entry_bits_);
+#endif
+  }
 
   SnapshotBehavior snapshot_behavior() const {
     return SnapshotBehaviorBits::decode(entry_bits_);
@@ -225,18 +304,29 @@ class ObjectPoolBuilder : public ValueObject {
     zone_ = zone;
   }
 
+  // flutter_hot_patcher: `pair_position` is the fourth argument because that is
+  // where the information has to enter -- the mark lives in the entry's own
+  // entry_bits and their EmitInstanceCallAOT writes it as part of the constant
+  // it stores there (0x05/0x65 then 0x06). Their spelling of this parameter is
+  // NOT observable: AddObject(const Object&, ...) is inlined into every caller
+  // in their gen_snapshot, and only AddObject(ObjectPoolBuilderEntry) has a
+  // symbol. Same class of declared interface deviation as LinkOracle::Install.
   intptr_t AddObject(
       const Object& obj,
       ObjectPoolBuilderEntry::Patchability patchable =
           ObjectPoolBuilderEntry::kNotPatchable,
       ObjectPoolBuilderEntry::SnapshotBehavior snapshot_behavior =
-          ObjectPoolBuilderEntry::kSnapshotable);
+          ObjectPoolBuilderEntry::kSnapshotable,
+      ObjectPoolBuilderEntry::PairPosition pair_position =
+          ObjectPoolBuilderEntry::kNotInPair);
   intptr_t AddImmediate(
       uword imm,
       ObjectPoolBuilderEntry::Patchability patchable =
           ObjectPoolBuilderEntry::kNotPatchable,
       ObjectPoolBuilderEntry::SnapshotBehavior snapshotability =
-          ObjectPoolBuilderEntry::kSnapshotable);
+          ObjectPoolBuilderEntry::kSnapshotable,
+      ObjectPoolBuilderEntry::PairPosition pair_position =
+          ObjectPoolBuilderEntry::kNotInPair);
   intptr_t AddImmediate64(uint64_t imm);
   intptr_t AddImmediate128(simd128_value_t imm);
 

@@ -673,17 +673,22 @@ void ObjectPoolBuilder::Reset() {
 intptr_t ObjectPoolBuilder::AddObject(
     const Object& obj,
     ObjectPoolBuilderEntry::Patchability patchable,
-    ObjectPoolBuilderEntry::SnapshotBehavior snapshot_behavior) {
+    ObjectPoolBuilderEntry::SnapshotBehavior snapshot_behavior,
+    ObjectPoolBuilderEntry::PairPosition pair_position) {
   DEBUG_ASSERT(IsNotTemporaryScopedHandle(obj));
-  return AddObject(ObjectPoolBuilderEntry(&obj, patchable, snapshot_behavior));
+  return AddObject(ObjectPoolBuilderEntry(&obj, patchable, snapshot_behavior,
+                                          pair_position));
 }
 
 intptr_t ObjectPoolBuilder::AddImmediate(
     uword imm,
     ObjectPoolBuilderEntry::Patchability patchable,
-    ObjectPoolBuilderEntry::SnapshotBehavior snapshotability) {
-  return AddObject(ObjectPoolBuilderEntry(
-      imm, ObjectPoolBuilderEntry::kImmediate, patchable, snapshotability));
+    ObjectPoolBuilderEntry::SnapshotBehavior snapshotability,
+    ObjectPoolBuilderEntry::PairPosition pair_position) {
+  return AddObject(ObjectPoolBuilderEntry(imm,
+                                          ObjectPoolBuilderEntry::kImmediate,
+                                          patchable, snapshotability,
+                                          pair_position));
 }
 
 intptr_t ObjectPoolBuilder::AddImmediate64(uint64_t imm) {
@@ -703,6 +708,27 @@ intptr_t ObjectPoolBuilder::AddImmediate128(simd128_value_t imm) {
 }
 
 intptr_t ObjectPoolBuilder::AddObject(ObjectPoolBuilderEntry entry) {
+  // flutter_hot_patcher: a native entry pairs with WHATEVER IS ADDED NEXT.
+  //
+  // Transcribed from their gen_snapshot at 0x1002555f4-0x100255620: read the
+  // last entry's entry_bits, `and #0xf`, and if the result is exactly 9 --
+  // kPairFirst in bits 0..1 and kNativeFunction in bits 2..3 -- clear this
+  // entry's pair bits and set them to kPairSecond.
+  //
+  // ⚠️ Note what this does NOT test: the entry being added is not examined at
+  // all, so the pairing is positional. That is how the (native function, argc
+  // tag) pair gets marked without the native call sites knowing about pairs;
+  // LoadNativeEntry marks only the first half. Writing this as "if the new
+  // entry is an immediate" would score the same on every fixture we have and
+  // would be a different rule.
+  if (object_pool_.length() > 0) {
+    const ObjectPoolBuilderEntry& last = object_pool_[object_pool_.length() - 1];
+    if (last.pair_position() == ObjectPoolBuilderEntry::kPairFirst &&
+        last.type() == ObjectPoolBuilderEntry::kNativeFunction) {
+      entry.set_pair_position(ObjectPoolBuilderEntry::kPairSecond);
+    }
+  }
+
   DEBUG_ASSERT((entry.type() != ObjectPoolBuilderEntry::kTaggedObject) ||
                (IsNotTemporaryScopedHandle(*entry.obj_) &&
                 (entry.equivalence_ == nullptr ||
@@ -746,8 +772,16 @@ intptr_t ObjectPoolBuilder::AddObject(ObjectPoolBuilderEntry entry) {
     uword hi64 =
         (static_cast<uword>(entry.imm128_.int_storage[2]) & 0xffffffff) |
         (static_cast<uword>(entry.imm128_.int_storage[3]) << 32);
-    intptr_t idx = AddImmediate(lo64);
-    AddImmediate(hi64);
+    // flutter_hot_patcher: the two halves must stay adjacent, and their
+    // AddObject says so with the literal entry_bits 0x11 and 0x12 it builds at
+    // 0x100255684 / 0x1002556a4 -- kPairFirst / kPairSecond over a kImmediate
+    // that is kNotPatchable, which is exactly what AddImmediate defaults to.
+    intptr_t idx = AddImmediate(lo64, ObjectPoolBuilderEntry::kNotPatchable,
+                                ObjectPoolBuilderEntry::kSnapshotable,
+                                ObjectPoolBuilderEntry::kPairFirst);
+    AddImmediate(hi64, ObjectPoolBuilderEntry::kNotPatchable,
+                 ObjectPoolBuilderEntry::kSnapshotable,
+                 ObjectPoolBuilderEntry::kPairSecond);
     object_pool_index_table_.Insert(ObjIndexPair(entry, idx));
     return idx;
   }
@@ -821,8 +855,14 @@ intptr_t ObjectPoolBuilder::FindImmediate128(simd128_value_t imm) {
 intptr_t ObjectPoolBuilder::FindNativeFunction(
     const ExternalLabel* label,
     ObjectPoolBuilderEntry::Patchability patchable) {
+  // flutter_hot_patcher: their Assembler::LoadNativeEntry -- which is where
+  // FindNativeFunction is inlined -- builds this entry with the literal
+  // entry_bits 0x9 (gen_snapshot 0x10024e68c), i.e. kPairFirst over
+  // kNativeFunction. AddObject then marks whatever comes next kPairSecond.
   return FindObject(ObjectPoolBuilderEntry(
-      label->address(), ObjectPoolBuilderEntry::kNativeFunction, patchable));
+      label->address(), ObjectPoolBuilderEntry::kNativeFunction, patchable,
+      ObjectPoolBuilderEntry::kSnapshotable,
+      ObjectPoolBuilderEntry::kPairFirst));
 }
 
 bool ObjectPoolBuilder::TryCommitToParent() {

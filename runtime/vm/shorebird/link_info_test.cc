@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "vm/compiler/assembler/object_pool_builder.h"
 #include "vm/datastream.h"
 #include "vm/dart_api_impl.h"
 #include "vm/shorebird/field_hasher.h"
@@ -273,5 +274,89 @@ TEST_CASE(FieldHasher_QualifiedNameIsOwnerDotField) {
   EXPECT_STREQ("Holder.alpha", FieldHasher::QualifiedName(alpha).c_str());
   EXPECT_STREQ("alpha", FieldHasher::ScrubbedFieldName(alpha).c_str());
 }
+
+#if !defined(TARGET_ARCH_IS_32_BIT)
+// The pair marks that ObjectPoolLinkInfo's `pair_constraints` are made of.
+//
+// 🔑 These assert BYTES, not a round trip. Every constant below was read out of
+// a Shorebird binary, so a layout that merely round-trips with itself would
+// still be wrong -- which is exactly how this field could have gone into the two
+// spare HIGH bits of upstream's four-bit TypeBits instead of the two low ones
+// with nothing in this tree noticing.
+//
+//   0x09  Assembler::LoadNativeEntry's entry     gen_snapshot 0x10024e68c
+//   0x05  EmitInstanceCallAOT's stub, JIT arm    gen_snapshot 0x10027e22c
+//   0x65  ... and its precompiled arm            gen_snapshot 0x10027e230
+//   0x06  EmitInstanceCallAOT's data             gen_snapshot 0x10027e204
+//   0x11  AddObject's kImmediate128 low half     gen_snapshot 0x100255684
+//   0x12  ... and its high half                  gen_snapshot 0x1002556a4
+VM_UNIT_TEST_CASE(ObjectPoolPairPosition_EntryBitsMatchTheirConstants) {
+  using Entry = compiler::ObjectPoolBuilderEntry;
+
+  EXPECT_EQ(0x09, Entry::EncodeTraits(Entry::kNativeFunction, Entry::kPatchable,
+                                      Entry::kSnapshotable, Entry::kPairFirst));
+  EXPECT_EQ(0x05, Entry::EncodeTraits(Entry::kTaggedObject, Entry::kPatchable,
+                                      Entry::kSnapshotable, Entry::kPairFirst));
+  EXPECT_EQ(0x65, Entry::EncodeTraits(
+                      Entry::kTaggedObject, Entry::kPatchable,
+                      Entry::kResetToSwitchableCallMissEntryPoint,
+                      Entry::kPairFirst));
+  EXPECT_EQ(0x06, Entry::EncodeTraits(Entry::kTaggedObject, Entry::kPatchable,
+                                      Entry::kSnapshotable,
+                                      Entry::kPairSecond));
+  EXPECT_EQ(0x11, Entry::EncodeTraits(Entry::kImmediate, Entry::kNotPatchable,
+                                      Entry::kSnapshotable,
+                                      Entry::kPairFirst));
+  EXPECT_EQ(0x12, Entry::EncodeTraits(Entry::kImmediate, Entry::kNotPatchable,
+                                      Entry::kSnapshotable,
+                                      Entry::kPairSecond));
+
+  // Their two readers of the same byte: NewFromBuilder's `and #0xc; cmp #4`
+  // for the type, GetObjectPoolLinkInfo's `and #3; cmp #1` for the mark.
+  EXPECT_EQ(0x04, 0x05 & 0x0c);
+  EXPECT_EQ(0x01, 0x05 & 0x03);
+  EXPECT_EQ(Entry::kPairFirst, Entry::DecodePairPosition(0x09));
+  EXPECT_EQ(Entry::kPairSecond, Entry::DecodePairPosition(0x12));
+  EXPECT_EQ(Entry::kNotInPair, Entry::DecodePairPosition(0x14));
+}
+
+// The mark must not disturb what was already in the byte.
+VM_UNIT_TEST_CASE(ObjectPoolPairPosition_LeavesTheOtherFieldsAlone) {
+  using Entry = compiler::ObjectPoolBuilderEntry;
+  for (int type = 0; type <= 2; type++) {
+    for (int patch = 0; patch <= 1; patch++) {
+      for (int behavior = 0; behavior <= 4; behavior++) {
+        for (int pair = 0; pair <= 2; pair++) {
+          const uint8_t bits =
+              Entry::EncodeTraits(static_cast<Entry::EntryType>(type),
+                                  static_cast<Entry::Patchability>(patch),
+                                  static_cast<Entry::SnapshotBehavior>(behavior),
+                                  static_cast<Entry::PairPosition>(pair));
+          EXPECT_EQ(type, static_cast<int>(Entry::TypeBits::decode(bits)));
+          EXPECT_EQ(patch, static_cast<int>(Entry::PatchableBit::decode(bits)));
+          EXPECT_EQ(behavior, static_cast<int>(
+                                  Entry::SnapshotBehaviorBits::decode(bits)));
+          EXPECT_EQ(pair, static_cast<int>(Entry::DecodePairPosition(bits)));
+        }
+      }
+    }
+  }
+}
+
+// set_pair_position rewrites only its own two bits, which is what AddObject's
+// `and w8,#0xfc; orr w8,#0x2` does at gen_snapshot 0x100255618.
+VM_UNIT_TEST_CASE(ObjectPoolPairPosition_SetIsInPlace) {
+  using Entry = compiler::ObjectPoolBuilderEntry;
+  Entry entry(static_cast<uword>(7), Entry::kImmediate, Entry::kNotPatchable,
+              Entry::kResetToBootstrapNative);
+  const uint8_t before = entry.entry_bits_;
+  EXPECT_EQ(Entry::kNotInPair, entry.pair_position());
+  entry.set_pair_position(Entry::kPairSecond);
+  EXPECT_EQ(Entry::kPairSecond, entry.pair_position());
+  EXPECT_EQ(before & 0xfc, entry.entry_bits_ & 0xfc);
+  EXPECT_EQ(Entry::kImmediate, entry.type());
+  EXPECT_EQ(Entry::kResetToBootstrapNative, entry.snapshot_behavior());
+}
+#endif  // !defined(TARGET_ARCH_IS_32_BIT)
 
 }  // namespace dart

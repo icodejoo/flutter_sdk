@@ -563,10 +563,18 @@ void FlowGraphCompiler::EmitInstanceCallAOT(const ICData& ic_data,
       FLAG_precompiled_mode ? compiler::ObjectPoolBuilderEntry::
                                   kResetToSwitchableCallMissEntryPoint
                             : compiler::ObjectPoolBuilderEntry::kSnapshotable;
+  // flutter_hot_patcher: transcribed from their EmitInstanceCallAOT, which
+  // stores entry_bits 0x05 or 0x65 for the stub (kPairFirst, kTaggedObject,
+  // kPatchable, with kResetToSwitchableCallMissEntryPoint selected by a csel on
+  // FLAG_precompiled_mode) at 0x10027e23c and 0x06 for the data (kPairSecond)
+  // at 0x10027e258. This is the site that fixes the VALUES of PairPosition.
   const intptr_t stub_index = op.AddObject(
-      initial_stub, ObjectPool::Patchability::kPatchable, snapshot_behavior);
+      initial_stub, ObjectPool::Patchability::kPatchable, snapshot_behavior,
+      compiler::ObjectPoolBuilderEntry::kPairFirst);
   const intptr_t data_index =
-      op.AddObject(data, ObjectPool::Patchability::kPatchable);
+      op.AddObject(data, ObjectPool::Patchability::kPatchable,
+                   compiler::ObjectPoolBuilderEntry::kSnapshotable,
+                   compiler::ObjectPoolBuilderEntry::kPairSecond);
   ASSERT((stub_index + 1) == data_index);
 
   // The AOT runtime will replace the slot in the object pool with the
