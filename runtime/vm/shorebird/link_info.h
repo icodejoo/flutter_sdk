@@ -397,6 +397,12 @@ std::unique_ptr<FieldTableLinkInfo> GetFieldTableLinkInfo(Thread* thread);
 void PrintClassTableLinkInfoIfRequested(Thread* thread);
 void PrintFieldTableLinkInfoIfRequested(Thread* thread);
 
+// The one string encoding every one of their link-info containers uses: the
+// length as an unsigned varint, then one SIGNED varint per character. Defined
+// in link_info.cc and shared with cascade_limiter.cc, so the DD table and the
+// link info files cannot drift apart.
+void WriteString(BaseWriteStream* stream, const std::string& s);
+
 }  // namespace dart
 
 #endif  // RUNTIME_VM_SHOREBIRD_LINK_INFO_H_

@@ -20,7 +20,16 @@
 namespace dart {
 namespace bin {
 #ifdef SUPPORT_ANALYZE_SNAPSHOT
-#define STRING_OPTIONS_LIST(V) V(out, out_path)
+// --compute_dd_table and --dd_max_bytes are deliberately absent from
+// PrintUsage, because they are absent from THEIR --help too: it documents six
+// Shorebird flags and these two are not among them (they were found with
+// `strings`). analyze_snapshot_help_check.sh diffs the two help texts, so
+// documenting a flag they leave undocumented would register there as a
+// divergence.
+#define STRING_OPTIONS_LIST(V)                                                 \
+  V(out, out_path)                                                             \
+  V(compute_dd_table, compute_dd_table_path)                                   \
+  V(dd_max_bytes, dd_max_bytes_arg)
 
 #define BOOL_OPTIONS_LIST(V)                                                   \
   V(help, help)                                                                \
@@ -196,9 +205,26 @@ int RunAnalyzer(int argc, char** argv) {
     PrintUsage();
     return kErrorExitCode;
   }
-  if (out_path == nullptr) {
+  // --compute_dd_table writes its own file and needs no --out. That is not a
+  // convenience: theirs is invoked exactly that way
+  //   analyze_snapshot --compute_dd_table=base.ddtable base.so
+  // and requiring --out here would reject a command line theirs accepts.
+  if (out_path == nullptr && compute_dd_table_path == nullptr) {
     Syslog::PrintErr("No output path provided.\n");
     return kErrorExitCode;
+  }
+
+  // Their own error message names the default: "Omit the flag to use the
+  // default of 10000 bytes."
+  int64_t dd_max_bytes = 10000;
+  if (dd_max_bytes_arg != nullptr) {
+    char* end = nullptr;
+    const int64_t parsed = strtoll(dd_max_bytes_arg, &end, 10);
+    if (end == dd_max_bytes_arg || *end != '\0' || parsed < 0) {
+      Syslog::PrintErr("Error: --dd_max_bytes must be a non-negative integer\n");
+      return kErrorExitCode;
+    }
+    dd_max_bytes = parsed;
   }
 
   // Initialize VM with default flags if none are provided.
@@ -269,16 +295,27 @@ int RunAnalyzer(int argc, char** argv) {
   intptr_t out_len = 0;
 
   Dart_EnterScope();
-  if (dump_blobs) {
-    Dart_DumpBlobs(info, &out, &out_len);
-  } else if (dump_class_table) {
-    Dart_DumpClassTableAsJson(info, &out, &out_len);
-  } else if (shorebird_mode) {
-    Dart_DumpSnapshotInformationShorebirdAsJson(info, &out, &out_len);
-  } else {
-    Dart_DumpSnapshotInformationAsJson(info, &out, &out_len);
+  // --compute_dd_table has its own destination, so it is not part of the
+  // either/or below: theirs accepts it alongside --out and the other dumps.
+  if (compute_dd_table_path != nullptr) {
+    char* dd = nullptr;
+    intptr_t dd_len = 0;
+    Dart_ComputeDDTable(info, dd_max_bytes, &dd, &dd_len);
+    WriteFile(compute_dd_table_path, dd, dd_len);
+    free(dd);
   }
-  WriteFile(out_path, out, out_len);
+  if (out_path != nullptr) {
+    if (dump_blobs) {
+      Dart_DumpBlobs(info, &out, &out_len);
+    } else if (dump_class_table) {
+      Dart_DumpClassTableAsJson(info, &out, &out_len);
+    } else if (shorebird_mode) {
+      Dart_DumpSnapshotInformationShorebirdAsJson(info, &out, &out_len);
+    } else {
+      Dart_DumpSnapshotInformationAsJson(info, &out, &out_len);
+    }
+    WriteFile(out_path, out, out_len);
+  }
 
   // Since ownership of the JSON buffer is ours, free before we exit.
   free(out);
