@@ -39,8 +39,13 @@ ISOLATE_UNIT_TEST_CASE(ShorebirdSimToCpu_BasicCall) {
   sim->SetSimToCpuEnabled(true);   // threshold=0: fire immediately (no startup window)
 
   // Build arm64 code: movz x0,#21; [load target into x3]; blr x3; ret
-  std::unique_ptr<VirtualMemory> mem(
-      VirtualMemory::Allocate(4096, false, false, "a2test"));
+  // One page, asked for by name. VirtualMemory::Allocate asserts the size is
+  // a multiple of VirtualMemory::PageSize(), and on macOS/arm64 that is 16384,
+  // not 4096 -- a literal 4096 here aborted the test on the assert before it
+  // could execute a single instruction. It went unnoticed because this file is
+  // only compiled into a simulator build, and no automated run ever built one.
+  std::unique_ptr<VirtualMemory> mem(VirtualMemory::Allocate(
+      VirtualMemory::PageSize(), false, false, "a2test"));
   ASSERT(mem != nullptr);
   uint32_t* code = reinterpret_cast<uint32_t*>(mem->address());
   const uint64_t addr = static_cast<uint64_t>(target);
@@ -68,8 +73,10 @@ ISOLATE_UNIT_TEST_CASE(ShorebirdSimToCpu_RunDartOnCpuHypercall) {
   Simulator* sim = Simulator::Current();
   const uword target = reinterpret_cast<uword>(&ShorebirdTestNativeDoubler);
 
-  std::unique_ptr<VirtualMemory> mem(
-      VirtualMemory::Allocate(4096, false, false, "hypercalltest"));
+  // See the note in ShorebirdSimToCpu_BasicCall: the size must be a multiple of
+  // VirtualMemory::PageSize(), which is 16384 here.
+  std::unique_ptr<VirtualMemory> mem(VirtualMemory::Allocate(
+      VirtualMemory::PageSize(), false, false, "hypercalltest"));
   ASSERT(mem != nullptr);
   uint32_t* code = reinterpret_cast<uint32_t*>(mem->address());
   const uint64_t addr = static_cast<uint64_t>(target);
