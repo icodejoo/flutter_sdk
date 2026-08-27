@@ -175,6 +175,8 @@ static const DetectCase kDetectCases[] = {
     // `add Xd, PP, #hi` then a 12-bit offset off Xd.
     {kObjectPoolOpLoadWord, 5000, 2},
     {kObjectPoolOpStoreWord, 5000, 2},
+    {kObjectPoolOpLoadDoubleWord, 62, 2},
+    {kObjectPoolOpLoadDoubleWord, 510, 2},
     {kObjectPoolOpLoadDoubleWord, 511, 2},
     {kObjectPoolOpLoadFloat, 5000, 2},
     {kObjectPoolOpLoadDouble, 5000, 2},
@@ -337,57 +339,42 @@ ISOLATE_UNIT_TEST_CASE(ObjectPoolEditor_InstructionCountMatchesTheEmitters) {
   EXPECT(OffsetOfIndex(kIndices[0]) < (1 << 24));
 }
 
-// Two divergences were found while landing this. One is closed and one is not,
-// and the difference between them is what this test is for.
+// Two divergences were found while landing this. Both are now closed.
 //
 // Both had the same cause. The counter measured PrepareLargeOffset, and three
-// of
-// the six emitters use it. The other three -- LoadWordFromPoolIndex,
+// of the six emitters use it. The other three -- LoadWordFromPoolIndex,
 // StoreWordToPoolIndex and LoadDoubleWordFromPoolIndex -- each have a ladder of
 // their own, which can disagree:
 //
 //   * word, index 2097150 (offset exactly 2^24). LoadWordFromPoolIndex always
 //     emits movz *and* movk, where PrepareLargeOffset goes through
 //     LoadImmediate, which drops the movk when the low sixteen bits are zero.
-//     Emitter 3, counter 2.  ✅ FIXED -- this one was ours, not theirs: the
-//     recon reads their folded Address::Offset ladder as "1 if
-//     -256 <= offset < 32768, else 2 if offset >> 24 == 0, else 3", which is 3
-//     at 2^24 and so agrees with the emitter all along. The counter now follows
-//     the word pool ladder for kEightBytes + Address::Offset instead of
-//     measuring PrepareLargeOffset, so all three word rungs agree, and
-//     PadLoadStore's check on that is a RELEASE_ASSERT.
+//     Emitter 3, counter 2.  ✅ FIXED -- the counter now follows the word pool
+//     ladder for kEightBytes + Address::Offset instead of measuring
+//     PrepareLargeOffset, so all three word rungs agree, and PadLoadStore's
+//     check on that is a RELEASE_ASSERT.
 //
 //   * pair, index 62 (offset 512). LoadDoubleWordFromPoolIndex will take
 //     `add TMP, PP, #imm` for any immediate an add can hold; PrepareLargeOffset
 //     additionally insists the low twelve bits fit an imm7. Emitter 2,
-//     counter 3.  ⚠️ STILL OPEN. Not "fixed" to match the emitter, because that
-//     emitter is upstream code this fork has not diverged from, so it says
-//     nothing about which ladder *their* counter follows -- and the recon's
-//     folded ladder was read off the Address::Offset path, not this one.
-//     Guessing would be free invention. The evidence that would close it is
-//     their ImageWriter::Write self-check, which re-assembles every access the
-//     mapping leaves alone and prints "Expected:" / "Actual:" on a mismatch.
-//
-// The consequence of either is visible end to end: with the count wrong, the
-// editor locates the start of the sequence at the wrong instruction, and its own
-// self-check catches it and declines the site instead of corrupting it. Which is
-// at least the self-check working. ⚠️ For the pair kind that is not a corner
-// case -- flow_graph_compiler_arm64.cc emits it for every AOT instance call, so
-// real snapshots have declined sites in them today.
+//     counter was 3.  ✅ FIXED -- InstructionCountForLoadStoreFromOffset now
+//     has a dedicated branch for kEightBytes + PairOffset that mirrors the
+//     emitter's five-rung ladder. PadLoadStore's RELEASE_ASSERT is now
+//     unconditional. All pair indices agree with MeasuredCount.
 ISOLATE_UNIT_TEST_CASE(ObjectPoolEditor_CountFollowsPrepareLargeOffset) {
-  // Where the pair emitter agrees: inside the imm7 range, and past it when the
-  // low twelve bits still fit one.
-  for (intptr_t index : {0, 1, 61, 511, 512}) {
+  // All pair indices now agree with MeasuredCount, including the range
+  // 62..510 (offsets 512..4088) that used to diverge.
+  for (intptr_t index : {intptr_t{0}, intptr_t{1}, intptr_t{61}, intptr_t{62},
+                         intptr_t{510}, intptr_t{511}, intptr_t{512}}) {
     const ObjectPoolOp op = {index, kObjectPoolOpLoadDoubleWord};
     EXPECT_EQ(MeasuredCount(kObjectPoolOpLoadDoubleWord, index),
               ObjectPoolEditor::InstructionCountNoPadding(op));
   }
 
-  // The two word kinds now agree at every rung, which is the half that is
-  // closed. 2097150 is offset 2^24 exactly -- the case that used to be a
-  // divergence -- and 4194304 is past it with a non-zero low half, where the
-  // two agreed even before. Asserted against MeasuredCount rather than against
-  // written-down numbers, so it cannot pass by agreeing with a stale table.
+  // The two word kinds agree at every rung. 2097150 is offset 2^24 exactly --
+  // the case that used to be a divergence -- and 4194304 is past it with a
+  // non-zero low half, where the two agreed even before. Asserted against
+  // MeasuredCount rather than written-down numbers.
   for (intptr_t index : {intptr_t{0}, intptr_t{1}, intptr_t{4000},
                          intptr_t{4096}, intptr_t{300000}, intptr_t{2097150},
                          intptr_t{2097152}, intptr_t{4194304}}) {
@@ -396,34 +383,6 @@ ISOLATE_UNIT_TEST_CASE(ObjectPoolEditor_CountFollowsPrepareLargeOffset) {
       EXPECT_EQ(MeasuredCount(kind, index),
                 ObjectPoolEditor::InstructionCountNoPadding(op));
     }
-  }
-
-  struct Divergence {
-    int32_t kind;
-    intptr_t index;
-    intptr_t emitted;
-    intptr_t counted;
-  };
-  // The half that is still open. One row, and it is the pair kind.
-  static const Divergence kDivergences[] = {
-      {kObjectPoolOpLoadDoubleWord, 62, 2, 3},
-  };
-
-  for (const Divergence& d : kDivergences) {
-    const ObjectPoolOp op = {d.index, d.kind};
-    EXPECT_EQ(d.emitted, MeasuredCount(d.kind, d.index));
-    EXPECT_EQ(d.counted, ObjectPoolEditor::InstructionCountNoPadding(op));
-
-    // Two words of slack in front, because a count that is too high makes the
-    // editor look further back than the sequence actually starts.
-    uint32_t buffer[8];
-    FillWithNops(buffer, ARRAY_SIZE(buffer));
-    WritePaddedAccess(buffer, 2, d.kind, d.index);
-    const std::vector<intptr_t> mapping = IdentityMapping(d.index + 1);
-    EXPECT(!ObjectPoolEditor::Edit(
-        reinterpret_cast<uword>(buffer),
-        reinterpret_cast<uword>(buffer + ARRAY_SIZE(buffer)), mapping.data(),
-        static_cast<intptr_t>(mapping.size())));
   }
 }
 
