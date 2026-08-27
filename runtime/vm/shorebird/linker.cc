@@ -37,6 +37,23 @@ static_assert(sizeof(ShorebirdLinker) == 0x88,
               "ShorebirdLinker layout does not match their measured 136 bytes; "
               "check field sizes and padding");
 
+// Slots the IL pass rewrote a call site for. See the declaration in linker.h
+// for why this is not a member.
+static std::set<long> g_dd_rewritten_slots;
+
+void ShorebirdLinker::NoteDDSlotRewritten(long slot) {
+  if (slot < 0) return;
+  g_dd_rewritten_slots.insert(slot);
+}
+
+bool ShorebirdLinker::DDSlotWasRewritten(long slot) {
+  return g_dd_rewritten_slots.find(slot) != g_dd_rewritten_slots.end();
+}
+
+void ShorebirdLinker::ResetDDSlotRewrites() {
+  g_dd_rewritten_slots.clear();
+}
+
 // The two element sizes their vector::size() divisions gave up, pinned here so
 // that a change to ClassInfo shows up as a build failure rather than as a
 // mapper that strides past their layout. 0x38 is the stride their stage 1 uses
@@ -1144,29 +1161,54 @@ void ShorebirdLinker::PrintDDResolutionIfRequested(Thread* thread, Zone* zone) {
   if (dd_slot_voters_ == nullptr || resolution_ == nullptr) return;
 
   const std::vector<intptr_t> slots = dd_slot_voters_->sorted_slot_ids();
-  intptr_t retained = 0;
+
+  // The four counters their header carries, and what each one counts. `null`
+  // below means "this slot has no resolved owner", which is the same condition
+  // the outcome column prints as "sentinel".
+  //
+  //   retained         resolved
+  //   rewritten        the IL pass sent at least one call site through it
+  //   sentinel_filled  not rewritten AND null -- their "unrewritten-null
+  //                    filled with sentinel"
+  //   rewritten_null   rewritten AND null -- their "rewritten-null missing",
+  //                    the error case: code dispatches through a slot that
+  //                    resolution left empty
+  //
+  // sentinel_filled used to be spelled `slots.size() - retained`, which is
+  // count(null). That agrees with the real count only while no rewritten slot
+  // is null, i.e. only while rewritten_null is 0 -- it was a proxy that
+  // happened to be right on the one fixture, not a count.
+  intptr_t retained = 0, rewritten = 0, sentinel_filled = 0, rewritten_null = 0;
   for (const intptr_t slot : slots) {
-    if (resolution_->HasSlot(slot)) retained++;
+    const bool resolved = resolution_->HasSlot(slot);
+    const bool was_rewritten = DDSlotWasRewritten(slot);
+    if (resolved) retained++;
+    if (was_rewritten) rewritten++;
+    if (!resolved) {
+      if (was_rewritten) {
+        rewritten_null++;
+      } else {
+        sentinel_filled++;
+      }
+    }
   }
 
   TextBuffer buffer(4 * KB);
   buffer.Printf("# DD slot resolution outcome\n");
-  // rewritten and sentinel_filled describe the DD *table* rewrite, which needs
-  // the DD IL subsystem we do not have. They are reported as 0 rather than
-  // guessed; the slot/outcome/name columns are the part this build can produce.
-  buffer.Printf(
-      "# table_size=%" Pd " retained=%" Pd
-      " rewritten=0 sentinel_filled=%" Pd " rewritten_null=0\n",
-      static_cast<intptr_t>(slots.size()), retained,
-      static_cast<intptr_t>(slots.size()) - retained);
+  buffer.Printf("# table_size=%" Pd " retained=%" Pd " rewritten=%" Pd
+                " sentinel_filled=%" Pd " rewritten_null=%" Pd "\n",
+                static_cast<intptr_t>(slots.size()), retained, rewritten,
+                sentinel_filled, rewritten_null);
   buffer.Printf("slot\toutcome\trewritten\tname\n");
 
   for (const intptr_t slot : slots) {
     const bool resolved = resolution_->HasSlot(slot);
+    const intptr_t rewritten_flag = DDSlotWasRewritten(slot) ? 1 : 0;
     const std::string name =
         resolved ? OwnerName(zone, resolution_->OwnerForSlot(slot)) : "-";
-    buffer.Printf("%" Pd "\t%s\t0\t%s\n", slot,
-                  resolved ? "resolved" : "sentinel", name.c_str());
+    buffer.Printf("%" Pd "\t%s\t%" Pd "\t%s\n", slot,
+                  resolved ? "resolved" : "sentinel", rewritten_flag,
+                  name.c_str());
   }
 
   WriteThroughFileCallbacks(FLAG_print_dd_resolution_to, buffer.buffer(),

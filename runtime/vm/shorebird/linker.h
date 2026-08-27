@@ -194,6 +194,24 @@ class ShorebirdLinker {
   // Called at the end of ResolveDDSlots, so the file reflects the last pass.
   void PrintDDResolutionIfRequested(Thread* thread, Zone* zone);
 
+  // Which DD slots the IL pass actually sent a call site through.
+  //
+  // This is the `rewritten` column of --print_dd_resolution_to, and of their
+  // "DD table: N slots, N retained, N rewritten, ..." line. It is a property of
+  // the emitted code, not of the vote, so it can only be recorded where the
+  // rewrite happens: AotCallSpecializer::ReplaceStaticCallsWithIndirectStatic-
+  // Calls calls Note() once per rewritten call site.
+  //
+  // STATIC, not a member, and that is forced rather than chosen: sizeof(Shore-
+  // birdLinker) is pinned to their 0x88 by a static_assert in linker.cc, so
+  // bookkeeping of ours that has no counterpart in their layout cannot live in
+  // the object. The singleton is process-wide anyway, so file-scope storage is
+  // the same lifetime. Reset() exists because run_vm_tests runs many cases in
+  // one process; gen_snapshot never needs it.
+  static void NoteDDSlotRewritten(long slot);
+  static bool DDSlotWasRewritten(long slot);
+  static void ResetDDSlotRewrites();
+
   // Shorebird's class table mapper, decoded from
   // InitializeWithClassTableLinkInfo at 0x10019a448..0x10019a608. See the
   // definition for how each step was read; the counters it fills are the four
