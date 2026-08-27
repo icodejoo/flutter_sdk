@@ -1193,9 +1193,36 @@ void AotCallSpecializer::ReplaceInstanceCallsWithDispatchTableCalls() {
 // already un-inlined calls before the rewrite, so a pass running before the
 // inliner would have produced the same output. Running late is the position
 // consistent with the evidence, not the position the evidence forces.
+//
+// ⚠️ WHICH INPUT GATES THIS PASS -- measured 2026-08-26, and the answer is not
+// the one the body below was originally written to. Two runs of THEIR
+// gen_snapshot over out_dd/base.dill, counting the three-instruction sequence:
+//
+//   voters only  (out_dd/voters.bin, no DDSlotMapping section)  -> 3 sites
+//   mapping only (one row, kernel_offset 54623 at slot 0)       -> 0 sites
+//
+// The mapping-only file is well formed and does name a real function: ours
+// emits 73 sites from those very same bytes (dd_pass_check.sh's
+// StringBuffer.write case). So for them it is the RESOLUTION that drives the
+// rewrite, and the DDSlotMapping -- which DDTableBuilder demonstrably does read,
+// via ShorebirdLinker+0x40 -- does not drive this pass at all.
+//
+// A second, independent reason to believe that: DDSlotResolution carries
+// owner_to_slot_ at +0x28 in their own DWARF (dd_voting.h), and until now
+// nothing in the tree consulted it. A reverse map from owner to slot is exactly
+// what a resolution-driven pass needs and nothing else does.
+//
+// The kernel_offset path is KEPT rather than replaced, and consulted FIRST.
+// Removing it is a separate decision needing its own evidence: it is the only
+// path dd_pass_check.sh exercises, and FinalizeIndirectStaticCallTable still
+// keys the table on kernel_offset, so a tree with only the resolution path
+// would emit sites for slots the builder never populates. Consulting the
+// mapping first also leaves the production configuration -- voters and mapping
+// supplied together -- with exactly the behaviour it had before this note.
 void AotCallSpecializer::ReplaceStaticCallsWithIndirectStaticCalls() {
   const DDSlotMapping* mapping = ShorebirdLinker::shared()->dd_slot_mapping();
-  if (mapping == nullptr) return;
+  const DDSlotResolution* resolution = ShorebirdLinker::shared()->resolution();
+  if (mapping == nullptr && resolution == nullptr) return;
 
   ASSERT(current_iterator_ == nullptr);
   for (BlockIterator block_it = flow_graph()->reverse_postorder_iterator();
@@ -1216,11 +1243,27 @@ void AotCallSpecializer::ReplaceStaticCallsWithIndirectStaticCalls() {
       // same map, so a call site and the table entry it dispatches to agree by
       // construction. It is also the only per-function identity that survives
       // recompilation of the same source, which is the whole point.
-      const long slot = mapping->SlotForKernelOffset(target.kernel_offset());
+      long slot =
+          mapping != nullptr
+              ? mapping->SlotForKernelOffset(target.kernel_offset())
+              : -1;
+      if (slot < 0 && resolution != nullptr) {
+        // The raw FunctionPtr ResolveDDSlots recorded as the slot's winner.
+        // Raw rather than a handle because that is what it stored -- see the
+        // note on DDSlotResolution::slot_to_owner_ in dd_voting.h.
+        slot = resolution->SlotForOwner(static_cast<uword>(target.ptr()));
+      }
       if (slot < 0) continue;
 
       call->ReplaceWith(IndirectStaticCallInstr::FromCall(Z, call, slot),
                         current_iterator());
+
+      // Record it where it happens. This is the only place that knows a slot
+      // was rewritten, and it is what --print_dd_resolution_to's `rewritten`
+      // column and their "N rewritten" report count. Slots are recorded, not
+      // sites: two calls to Expando.[] are one rewritten slot, which is how
+      // their fixture gets 3 sites but 2 rewritten.
+      ShorebirdLinker::NoteDDSlotRewritten(slot);
     }
     current_iterator_ = nullptr;
   }
