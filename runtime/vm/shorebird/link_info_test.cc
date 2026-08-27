@@ -184,6 +184,15 @@ VM_UNIT_TEST_CASE(IntervalInfo_LayoutMatchesTheirs) {
 
 // Copied from profiler_test.cc, where these are file-local statics. The three
 // tests below need one real Field, and this is the shortest way to get one.
+//
+// ⚠️ It carries a precondition with it: TransitionVMToNative requires the
+// thread to be in kThreadInVM, so every caller must be an
+// ISOLATE_UNIT_TEST_CASE, which is what profiler_test.cc's callers are. Under
+// TEST_CASE the body runs in kThreadNative (unit_test.h:70 says so outright,
+// and its expansion ends in a TransitionVMToNative of its own), so the
+// transition here is from a state the thread is not in. safepoint.h:395 asserts
+// exactly that and it is compiled out of release -- which is why these three
+// read as passing everywhere the tests are actually run.
 static LibraryPtr LoadFieldTestScript(const char* script) {
   Dart_Handle api_lib;
   {
@@ -230,7 +239,7 @@ static const char* kFieldHasherScript =
 // because their DuplicateAwareHash takes a Field and nothing else -- the
 // occurrence count has to come from the hasher's own state, so the same field
 // asked twice must answer differently.
-TEST_CASE(FieldHasher_DuplicateSuffixRepeatsRatherThanCounts) {
+ISOLATE_UNIT_TEST_CASE(FieldHasher_DuplicateSuffixRepeatsRatherThanCounts) {
   const Library& lib = Library::Handle(LoadFieldTestScript(kFieldHasherScript));
   const Field& alpha =
       Field::Handle(LookupTestField(lib, "Holder", "alpha"));
@@ -252,7 +261,7 @@ TEST_CASE(FieldHasher_DuplicateSuffixRepeatsRatherThanCounts) {
 // Two hashers do not share state. Their signature gives no way to reset, so if
 // the count lived in a function-local static instead of the object, a second
 // dump in the same process would inherit the first one's suffixes.
-TEST_CASE(FieldHasher_StateIsPerInstance) {
+ISOLATE_UNIT_TEST_CASE(FieldHasher_StateIsPerInstance) {
   const Library& lib = Library::Handle(LoadFieldTestScript(kFieldHasherScript));
   const Field& alpha =
       Field::Handle(LookupTestField(lib, "Holder", "alpha"));
@@ -266,7 +275,7 @@ TEST_CASE(FieldHasher_StateIsPerInstance) {
 // The qualified name is the duplicate key and the hash's prefix, and the
 // producer also needs the bare field name for its FieldInfo entry. Deriving
 // both from one place is the point of exposing them.
-TEST_CASE(FieldHasher_QualifiedNameIsOwnerDotField) {
+ISOLATE_UNIT_TEST_CASE(FieldHasher_QualifiedNameIsOwnerDotField) {
   const Library& lib = Library::Handle(LoadFieldTestScript(kFieldHasherScript));
   const Field& alpha =
       Field::Handle(LookupTestField(lib, "Holder", "alpha"));
