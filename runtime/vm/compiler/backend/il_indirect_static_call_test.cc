@@ -220,11 +220,40 @@ ISOLATE_UNIT_TEST_CASE(IL_IndirectStaticCall_ArgumentsSizeAndTypeArgs) {
   EXPECT_EQ(kTagged, plain->representation());
 }
 
+// FlowGraphBuilderHelper's graph, but owned by a caller-supplied Function
+// instead of the synthetic "dummy" one.
+//
+// 🔴 Not a stylistic preference. The serializer encodes every Function as
+// (owner class id, index within owner) and asserts the index was found
+// (il_serializer.cc:843); a Function::New that was never added to its owner's
+// function array gives -1. FlowGraphBuilderHelper's function is exactly that
+// (il_test_helper.h:407), and BlockBuilder hangs an Environment carrying the
+// graph's function off the block entry unconditionally
+// (block_builder.h:29-32) -- so NO graph built by that helper can be
+// serialized, whatever instructions it holds. Copied from MakeDummyGraph rather
+// than shared with it because that one is private to the helper.
+static FlowGraph* MakeGraphOwnedBy(Thread* thread, const Function& function) {
+  Zone* const zone = thread->zone();
+  auto* const parsed_function = new (zone) ParsedFunction(thread, function);
+  parsed_function->set_scope(new LocalScope(nullptr, 0, 0));
+  auto* const graph_entry =
+      new GraphEntryInstr(*parsed_function, Compiler::kNoOSRDeoptId);
+  const intptr_t block_id = 1;  // 0 is GraphEntry.
+  graph_entry->set_normal_entry(
+      new FunctionEntryInstr(graph_entry, block_id, kInvalidTryIndex,
+                             CompilerState::Current().GetNextDeoptId()));
+  auto* const graph = new FlowGraph(
+      *parsed_function, graph_entry, block_id, PrologueInfo{-1, -1},
+      FlowGraph::CompilationModeFrom(/*is_optimizing=*/true));
+  graph->CreateCommonConstants();
+  return graph;
+}
+
 // Round-trips the instruction through the IL serializer, which is what
 // --test_il_serialization runs over every AOT graph. This is the only test here
-// that needs a real function: WriteTrait<const Function&> encodes a target as
-// (owner class id, index within owner), and a synthetic Function::New is not in
-// its owner's function list, so FindFunctionIndex would return -1.
+// that needs a real function -- twice over: WriteTrait<const Function&> encodes
+// both the call's target and the environments' owner as (owner class id, index
+// within owner), and a synthetic Function::New is in nobody's function list.
 ISOLATE_UNIT_TEST_CASE(IL_IndirectStaticCall_SerializationRoundTrip) {
   using compiler::BlockBuilder;
   const char* kScript = R"(
@@ -237,32 +266,48 @@ ISOLATE_UNIT_TEST_CASE(IL_IndirectStaticCall_SerializationRoundTrip) {
   CompilerState S(thread, /*is_aot=*/true, /*is_optimizing=*/true);
   HierarchyInfo hierarchy_info(thread);
 
-  FlowGraphBuilderHelper H;
+  FlowGraph* const graph = MakeGraphOwnedBy(thread, target);
   IndirectStaticCallInstr* call;
   {
-    BlockBuilder builder(H.flow_graph(),
-                         H.flow_graph()->graph_entry()->normal_entry());
+    BlockBuilder builder(graph, graph->graph_entry()->normal_entry());
     InputsArray args(1);
-    args.Add(new Value(H.IntConstant(1)));
+    args.Add(new Value(graph->GetConstant(
+        Integer::Handle(Integer::NewCanonical(1)))));
     call = builder.AddDefinition(new IndirectStaticCallInstr(
         InstructionSource(), target, /*dd_slot=*/13,
         /*type_args_len=*/0, Array::empty_array(), std::move(args),
         S.GetNextDeoptId()));
-    builder.AddReturn(new Value(call));
+    // Spelled out rather than left to ReturnRepresentationOf(function): the
+    // owning function is now a real one whose declared return could be unboxed,
+    // and the representation is not what this test is about.
+    builder.AddReturn(new Value(call), kTagged);
   }
-  H.FinishGraph();
+  graph->DiscoverBlocks();
+  {
+    GrowableArray<BitVector*> dominance_frontier;
+    graph->ComputeDominators(&dominance_frontier);
+  }
 
-  Zone* const zone = H.flow_graph()->zone();
+  Zone* const zone = graph->zone();
   auto* detached_defs = new (zone) ZoneGrowableArray<Definition*>(zone, 0);
-  H.flow_graph()->CompactSSA(detached_defs);
+  graph->CompactSSA(detached_defs);
+
+  // WriteFlowGraph's precondition (il_serializer.cc:699) is
+  // !is_licm_allowed(). Its only production caller is compiler_pass.cc:563,
+  // which runs after the pass that clears the flag, and the deserializer clears
+  // it again on the graph it rebuilds (il_serializer.cc:792) -- so a graph that
+  // still allows LICM is not a graph this format describes. A hand-built graph
+  // starts with the flag set, so put it in the state the serializer names, the
+  // way constant_propagator_test.cc:82 does. That ASSERT is compiled out of
+  // release, which is why this only ever showed up in a Debug build.
+  graph->disallow_licm();
 
   ZoneWriteStream write_stream(zone, 1024);
   FlowGraphSerializer serializer(&write_stream);
-  serializer.WriteFlowGraph(*H.flow_graph(), *detached_defs);
+  serializer.WriteFlowGraph(*graph, *detached_defs);
 
   ReadStream read_stream(write_stream.buffer(), write_stream.bytes_written());
-  FlowGraphDeserializer deserializer(H.flow_graph()->parsed_function(),
-                                     &read_stream);
+  FlowGraphDeserializer deserializer(graph->parsed_function(), &read_stream);
   FlowGraph* const decoded = deserializer.ReadFlowGraph();
   EXPECT(decoded != nullptr);
 
