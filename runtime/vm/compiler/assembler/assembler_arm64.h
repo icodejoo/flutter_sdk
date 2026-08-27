@@ -2007,9 +2007,16 @@ class Assembler : public AssemblerBase {
   //
   // Not derived from their disassembly: their InstructionCountNoPadding at
   // 0x1001a2b54 calls this and does not inline it, so only the signature and
-  // the fact that it exists are theirs. The counts come from PrepareLargeOffset
-  // below, which is the code being counted, and the test assembles at each
-  // offset and compares -- so this cannot drift from what is actually emitted.
+  // the fact that it exists are theirs.
+  //
+  // ⚠️ "A load or store" here means an object pool access, which is the only
+  // thing that ever asks. kEightBytes + Address::Offset is the word pool ladder
+  // in LoadWordFromPoolIndex / StoreWordToPoolIndex, which is NOT
+  // PrepareLargeOffset and is one instruction longer than it wherever
+  // LoadImmediate can fold; every other size and address type is
+  // PrepareLargeOffset, and is measured by assembling rather than reasoned
+  // about. Handing this an offset that Load or Store in general will emit gives
+  // the wrong answer for the first case, on purpose. See the definition.
   static intptr_t InstructionCountForLoadStoreFromOffset(
       int32_t offset,
       OperandSize sz = kEightBytes,
@@ -2035,6 +2042,13 @@ class Assembler : public AssemblerBase {
                     int32_t offset,
                     OperandSize sz,
                     Address::AddressType addr_type);
+
+  // Shorebird. Set for the duration of the outermost PadLoadStore. The pool
+  // emitters call PadLoadStore on themselves under FLAG_precompiled_mode and
+  // ObjectPoolEditor::AssembleReplacement calls it on them, so the two nest;
+  // this is how the outer one still gets to measure an unpadded emission. See
+  // PadLoadStore.
+  bool in_pad_load_store_ = false;
 
   Address PrepareLargeOffset(Register base,
                              int32_t offset,

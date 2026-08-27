@@ -33,31 +33,80 @@ namespace compiler {
 // against the emission rather than against a table of expected numbers -- a
 // table would be a third copy of the same rules.
 //
-// The offsets are chosen to land on each branch PrepareLargeOffset has: inside
-// the 12-bit scaled range, past it but with a representable upper half, and
-// past that.
+// ⚠️ The reference emission is the pool emitter, not LoadFromOffset. It used to
+// be LoadFromOffset, and that was half of the bug this test exists to catch:
+// for
+// kEightBytes off PP the emitter is LoadWordFromPoolIndex, whose last rung is
+// always movz+movk, while LoadFromOffset goes through PrepareLargeOffset and
+// LoadImmediate -- which drops the movk when the low sixteen bits are zero, and
+// collapses to a single `orr` when the offset is a logical immediate. Pinning
+// the counter to LoadFromOffset pinned it to an emission nothing asks it about,
+// and did so silently, because none of the offsets listed reached the fold.
+//
+// The indices are chosen to land on each rung: inside the 12-bit scaled range,
+// past it but with a representable upper half, and past that. 2097150 is the
+// first index whose offset is exactly 2^24, which is where the fold bites;
+// 2097152 is past it with a non-zero low half, where the two agreed all along.
+//
 // ISOLATE_UNIT_TEST_CASE, not VM_UNIT_TEST_CASE: an Assembler is a
 // StackResource and needs a current thread. Getting that wrong is a segfault
 // at construction, not a compile error.
 ISOLATE_UNIT_TEST_CASE(Arm64InstructionCountForLoadStoreFromOffset) {
-  const int32_t kOffsets[] = {
-      0,      8,      0x1000, 0x7ff8,  // bare offset
-      0x8000, 0x9000, 0x10000,         // add + 12-bit offset
-      0x12345, 0x7ffffff8,             // LoadImmediate + register offset
+  const intptr_t kIndices[] = {
+      0,       1,       100,     4000,  // bare offset
+      4096,    8192,    300000,         // add + 12-bit offset
+      2097150, 2097152, 4194304,        // movz + movk + ldr/str
   };
 
-  for (int32_t offset : kOffsets) {
-    compiler::ObjectPoolBuilder pool_builder;
-    compiler::Assembler assembler(&pool_builder);
-    const intptr_t before = assembler.CodeSize();
-    assembler.LoadFromOffset(R0, PP, offset, compiler::kEightBytes);
-    const intptr_t emitted =
-        (assembler.CodeSize() - before) / Instr::kInstrSize;
+  for (intptr_t index : kIndices) {
+    const int32_t offset =
+        static_cast<int32_t>(target::ObjectPool::element_offset(index));
+    for (int store = 0; store < 2; store++) {
+      compiler::ObjectPoolBuilder pool_builder;
+      compiler::Assembler assembler(&pool_builder);
+      assembler.set_constant_pool_allowed(true);
+      const intptr_t before = assembler.CodeSize();
+      if (store != 0) {
+        assembler.StoreWordToPoolIndex(R0, index);
+      } else {
+        assembler.LoadWordFromPoolIndex(R0, index);
+      }
+      const intptr_t emitted =
+          (assembler.CodeSize() - before) / Instr::kInstrSize;
 
-    const intptr_t counted =
-        compiler::Assembler::InstructionCountForLoadStoreFromOffset(
-            offset, compiler::kEightBytes);
-    EXPECT_EQ(emitted, counted);
+      const intptr_t counted =
+          compiler::Assembler::InstructionCountForLoadStoreFromOffset(
+              offset, compiler::kEightBytes);
+      EXPECT_EQ(emitted, counted);
+    }
+  }
+
+  // Every other size and address type really is PrepareLargeOffset, and the
+  // counter still measures it there. Raw offsets, including ones no pool index
+  // can produce, because that path has no ladder of its own to disagree with.
+  const int32_t kOffsets[] = {
+      0,       8,       0x1000,    0x7ff8,    0x8000,
+      0x9000,  0x10000, 0x12345,   0x1000000, 0x7ffffff8,
+  };
+  for (int32_t offset : kOffsets) {
+    {
+      compiler::ObjectPoolBuilder pool_builder;
+      compiler::Assembler assembler(&pool_builder);
+      const intptr_t before = assembler.CodeSize();
+      assembler.LoadDFromOffset(V0, PP, offset);
+      EXPECT_EQ((assembler.CodeSize() - before) / Instr::kInstrSize,
+                compiler::Assembler::InstructionCountForLoadStoreFromOffset(
+                    offset, compiler::kDWord));
+    }
+    {
+      compiler::ObjectPoolBuilder pool_builder;
+      compiler::Assembler assembler(&pool_builder);
+      const intptr_t before = assembler.CodeSize();
+      assembler.LoadQFromOffset(V0, PP, offset);
+      EXPECT_EQ((assembler.CodeSize() - before) / Instr::kInstrSize,
+                compiler::Assembler::InstructionCountForLoadStoreFromOffset(
+                    offset, compiler::kQWord));
+    }
   }
 }
 
@@ -68,17 +117,27 @@ ISOLATE_UNIT_TEST_CASE(Arm64InstructionCountForLoadStoreFromOffset) {
 // The counts are deliberately not written down. What is asserted is that the
 // padded form is the unpadded form followed by NOPs and nothing else, so this
 // cannot pass by agreeing with a stale table of expected sizes.
+//
+// ⚠️ Indices and the pool emitter, not raw offsets and LoadFromOffset. The old
+// form told PadLoadStore it was padding a pool access while handing it an
+// emission no pool access uses, which is a combination production never makes;
+// at offset 2^24 the two are different lengths, so PadLoadStore's own check --
+// now a RELEASE_ASSERT -- rejects it, correctly.
 ISOLATE_UNIT_TEST_CASE(Arm64PadLoadStore) {
-  const int32_t kOffsets[] = {
-      0,         8,         0x1000, 0x7ff8,  // one instruction
-      0x8000,    0x9000,    0x10000,         // two
-      0x1000000, 0x1234568,                  // three
+  const intptr_t kIndices[] = {
+      0,       1,       4000,  // one instruction
+      4096,    300000,         // two
+      2097150, 2097152,        // three
   };
 
-  for (int32_t offset : kOffsets) {
+  for (intptr_t index : kIndices) {
+    const int32_t offset =
+        static_cast<int32_t>(target::ObjectPool::element_offset(index));
+
     compiler::ObjectPoolBuilder bare_pool;
     compiler::Assembler bare(&bare_pool);
-    bare.LoadFromOffset(R3, PP, offset, compiler::kEightBytes);
+    bare.set_constant_pool_allowed(true);
+    bare.LoadWordFromPoolIndex(R3, index);
     const intptr_t natural = bare.CodeSize() / Instr::kInstrSize;
     EXPECT(natural >= 1);
     EXPECT(natural <=
@@ -86,9 +145,10 @@ ISOLATE_UNIT_TEST_CASE(Arm64PadLoadStore) {
 
     compiler::ObjectPoolBuilder padded_pool;
     compiler::Assembler padded(&padded_pool);
-    padded.PadLoadStore(
-        [&]() { padded.LoadFromOffset(R3, PP, offset, compiler::kEightBytes); },
-        PP, offset, compiler::kEightBytes, compiler::Address::Offset);
+    padded.set_constant_pool_allowed(true);
+    padded.PadLoadStore([&]() { padded.LoadWordFromPoolIndex(R3, index); }, PP,
+                        offset, compiler::kEightBytes,
+                        compiler::Address::Offset);
     EXPECT_EQ(compiler::Assembler::kObjectPoolLoadStoreMinInstructionCount,
               padded.CodeSize() / Instr::kInstrSize);
 
