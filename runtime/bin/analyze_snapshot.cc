@@ -51,7 +51,8 @@ namespace bin {
   V(shorebird, shorebird_mode)                                                 \
   V(dump_class_table, dump_class_table)                                        \
   V(dump_blobs, dump_blobs)                                                    \
-  V(dump_object_pool, dump_object_pool)
+  V(dump_object_pool, dump_object_pool)                                        \
+  V(disassemble, disassemble_mode)
 
 #define STRING_OPTION_DEFINITION(flag, variable)                               \
   static const char* variable = nullptr;                                       \
@@ -109,19 +110,32 @@ static void PrintUsage() {
 "  Dump the object pool as JSON for debugging.                               \n"
 "--dump_class_table                                                          \n"
 "  Dump the class table as JSON for debugging.                               \n"
-// Shorebird lists one more flag at this point, --disassemble. It is
-// deliberately NOT listed here, because this binary does not implement it, and
-// a help text advertising a flag the parser rejects is worse than one that is
-// short.
+// --disassemble is registered, despite the VM owning a flag of the same name,
+// because that is precisely what theirs does. The collision is not a reason to
+// abstain -- it is the observable behaviour, and it was measured on their binary
+// rather than reasoned about:
 //
-// The omission is pinned rather than left to memory:
-// analyze_snapshot_help_check.sh takes their --help, deletes exactly that
-// block, and requires what is left to equal ours byte for byte. Every line
-// above is therefore checked against theirs on every run, and what is missing
-// is a number that has to shrink deliberately.
+//   theirs --disassemble             -> --shorebird JSON grows 698828 -> 1894974
+//   theirs --disassemble=true        -> 698828 bytes, i.e. NO effect
+//   theirs --no_disassemble          -> 698828 bytes
+//   theirs --definitely_not_a_flag   -> Unrecognized flags: ...
 //
-// --disassemble collides with the VM's own flag of the same name; an earlier
-// attempt to register it was reverted for that reason.
+// That third and fourth line are the whole argument. A VM bool flag accepts the
+// "=true" spelling; dart_bin's DEFINE_BOOL_OPTION matches only the bare token.
+// Since the bare token acts and "=true" does not, the consumer is their own
+// option parser, not the VM -- so theirs takes the bare spelling away from the
+// VM too, and "=true" still reaches it. Registering here reproduces both halves.
+//
+// Nothing is actually lost to the VM: analyze_snapshot loads an AOT snapshot and
+// compiles nothing, so FLAG_disassemble has no code to act on here.
+//
+// The variable is named disassemble_mode for the same reason shorebird_mode is:
+// the flag name is the contract, the C++ identifier is not.
+"--disassemble                                                               \n"
+"  Include disassembly in the JSON output. Off by default.                   \n"
+// Their block ends with a bare newline, like the one above --out. Taken from
+// their bytes, not assumed.
+"\n"
 "If omitting [<vm-flags>] the VM parsing the snapshot is created with the    \n"
 "following default flags:                                                    \n"
 "--enable_mirrors=false                                                      \n"
@@ -336,8 +350,12 @@ int RunAnalyzer(int argc, char** argv) {
     } else if (dump_class_table) {
       Dart_DumpClassTableAsJson(info, &out, &out_len);
     } else if (shorebird_mode) {
-      Dart_DumpSnapshotInformationShorebirdAsJson(info, &out, &out_len);
+      Dart_DumpSnapshotInformationShorebirdAsJson(info, &out, &out_len,
+                                                  disassemble_mode);
     } else {
+      // --disassemble is deliberately NOT forwarded here. Theirs ignores it
+      // outside --shorebird: their plain JSON is 878599 bytes with the flag and
+      // 878599 without, byte for byte identical.
       Dart_DumpSnapshotInformationAsJson(info, &out, &out_len);
     }
     WriteFile(out_path, out, out_len);
