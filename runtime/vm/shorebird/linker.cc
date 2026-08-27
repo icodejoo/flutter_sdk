@@ -54,6 +54,23 @@ void ShorebirdLinker::ResetDDSlotRewrites() {
   g_dd_rewritten_slots.clear();
 }
 
+void ShorebirdLinker::ResetDDSlotsForTest(bool keep_resolution) {
+  // Resets voter and mapping unique_ptrs back to null so that a subsequent
+  // InitializeWithDDSlotVoters call does not hit the ASSERT.  The resolution_
+  // pointer is also cleared by default; pass keep_resolution=true to preserve
+  // it so the next ResolveDDSlots sees it as a previous resolution (the
+  // mechanism needed to reach the verify-only and rescue paths in tests).
+  //
+  // Does NOT reset g_dd_rewritten_slots; that belongs to the IL pass lifecycle
+  // and has its own ResetDDSlotRewrites().
+  dd_slot_voters_.reset();
+  dd_slot_mapping_.reset();
+  if (!keep_resolution) {
+    delete resolution_;
+    resolution_ = nullptr;
+  }
+}
+
 // The two element sizes their vector::size() divisions gave up, pinned here so
 // that a change to ClassInfo shows up as a build failure rather than as a
 // mapper that strides past their layout. 0x38 is the stride their stage 1 uses
