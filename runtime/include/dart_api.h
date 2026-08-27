@@ -23,6 +23,10 @@
 
 #include <inttypes.h>
 #include <stdbool.h>
+/* Shorebird: needed for size_t in Shorebird_ReadLinkHeader below. <inttypes.h>
+ * does not provide it, so the C targets that include this header (e.g.
+ * dart_api_dl.c, built as C17) fail without this. */
+#include <stddef.h>
 
 #if defined(__Fuchsia__)
 #include <zircon/types.h>
