@@ -25,10 +25,17 @@ void Dart_DumpSnapshotInformationAsJson(
     intptr_t* buffer_length);
 
 // flutter_hot_patcher B2: Shorebird-compatible output.
+//
+// include_disassembly is Shorebird's --disassemble. It is a parameter rather
+// than a global because it only reaches this one entry point: measured on their
+// binary, --disassemble changes the --shorebird JSON and leaves the plain JSON
+// byte-identical (878599 bytes either way), so plumbing it any wider would
+// invent a behaviour they do not have.
 void Dart_DumpSnapshotInformationShorebirdAsJson(
     const Dart_SnapshotAnalyzerInformation& info,
     char** out,
-    intptr_t* out_len);
+    intptr_t* out_len,
+    bool include_disassembly = false);
 
 // flutter_hot_patcher: Shorebird's --dump_class_table. The JSON is
 // {"num_cids": N, "classes": [{"id", "name", "hash"}, ...]}, which is the same
