@@ -1070,26 +1070,72 @@ void Assembler::CompareImmediate(Register rn, int64_t imm, OperandSize sz) {
   }
 }
 
-// Shorebird. Counted by assembling, not by reasoning about the cases.
+// Shorebird. How long an object pool access at this offset is.
 //
-// PrepareLargeOffset below decides between a bare offset, an add plus a
-// 12-bit offset, and LoadImmediate plus a register offset, and LoadImmediate
-// itself is a movz/movk sequence whose length depends on the bits set. A
-// hand-written count of all that would be a second implementation of the same
-// rules, free to drift from the first the moment either changes. Running the
-// real one and measuring cannot.
+// Everything that asks is asking about an object pool access: PadLoadStore,
+// which only the three pool emitters call, and
+// ObjectPoolEditor::InstructionCountNoPadding, whose six kinds are those three
+// plus the float, double and quad loads. So "the emission this predicts" always
+// means one of those, never Load or Store in general -- which matters, because
+// the two do not agree.
+//
+// Two ladders, not one:
+//
+//   * kEightBytes + Address::Offset is LoadWordFromPoolIndex and
+//     StoreWordToPoolIndex, which do NOT go through PrepareLargeOffset. Their
+//     rungs are a bare ldr/str, an `add` off PP plus a 12-bit offset, and
+//     finally an unconditional
+//
+//         movz TMP, #lo16 ; movk TMP, #hi16, lsl 16 ; ldr/str Rt, [PP, TMP]
+//
+//     which is always two instructions of address setup, whatever the bits.
+//
+//   * every other (sz, addr_type) is PrepareLargeOffset itself --
+//     LoadSFromOffset, LoadDFromOffset, LoadQFromOffset -- so it is measured
+//     by assembling, which
+//     cannot drift from what is emitted.
+//
+// ⚠️ The distinction is what this function got wrong. It measured
+// PrepareLargeOffset for all of them, and PrepareLargeOffset reaches its last
+// rung through LoadImmediate, which is free to be shorter than movz+movk --
+// it drops the movk when the low sixteen bits are zero, and takes a single
+// `orr` when the value happens to be a logical immediate. So the count came out
+// one low at offset 2^24, the first offset where that bites, and the editor
+// then located the start of the sequence one instruction too late. An
+// undercount is the dangerous direction: it starts the rewrite inside the
+// sequence rather than in front of it.
+//
+// The recon agrees with the emitters and not with the old body: their folded
+// Address::Offset ladder is "1 below 32768, else 2 while offset >> 24 == 0,
+// else 3", which is 3 at 2^24. The rungs below are written as the emitters'
+// own predicates rather than as those constants, so that they cannot drift
+// from the code they describe the way a table of numbers would.
 //
 // PP as the base because it is what an object pool load actually uses, and
 // because PrepareLargeOffset takes a different path for CSP.
 //
-// ⚠️ Needs a current thread: AssemblerBase is a StackResource, so constructing
-// one without a ThreadState dereferences null. The editor runs with a thread,
-// so this is not a restriction in practice -- but it is asserted rather than
-// left to segfault, which is how it first showed up.
+// ⚠️ Needs a current thread on the measured path: AssemblerBase is a
+// StackResource, so constructing one without a ThreadState dereferences null.
+// The editor runs with a thread, so this is not a restriction in practice --
+// but it is asserted rather than left to segfault, which is how it first
+// showed up.
 intptr_t Assembler::InstructionCountForLoadStoreFromOffset(
     int32_t offset,
     OperandSize sz,
     Address::AddressType addr_type) {
+  if (sz == kEightBytes && addr_type == Address::AddressType::Offset) {
+    if (Address::CanHoldOffset(offset, addr_type, sz)) {
+      return 1;  // ldr/str Rt, [PP, #offset]
+    }
+    Operand op;
+    const uint32_t upper20 = static_cast<uint32_t>(offset) & 0xfffff000;
+    const uint32_t lower12 = static_cast<uint32_t>(offset) & 0x00000fff;
+    if (Operand::CanHold(upper20, kXRegSizeInBits, &op) == Operand::Immediate &&
+        Address::CanHoldOffset(static_cast<int32_t>(lower12), addr_type, sz)) {
+      return 2;  // add Rn, PP, #upper20 ; ldr/str Rt, [Rn, #lower12]
+    }
+    return 3;  // movz ; movk ; ldr/str Rt, [PP, TMP]
+  }
   ASSERT(ThreadState::Current() != nullptr);
   compiler::ObjectPoolBuilder pool_builder;
   Assembler assembler(&pool_builder);
@@ -1111,20 +1157,56 @@ intptr_t Assembler::InstructionCountForLoadStoreFromOffset(
 // `cmp #3`. That is the compiler's encoding of the comparison, not a comparison
 // anybody wrote, so what is below is the condition rather than the xor.
 //
-// The padding count comes from the measured emission and not from the counter,
-// because the two do not always agree in this tree. The counter counts
-// PrepareLargeOffset; three of the object pool emitters use it, and the other
-// three -- LoadWordFromPoolIndex, StoreWordToPoolIndex and
-// LoadDoubleWordFromPoolIndex -- have ladders of their own that can come out one
-// instruction different. ObjectPoolEditor_CountFollowsPrepareLargeOffset pins
-// both cases rather than leaving them to be discovered. Measuring cannot be
-// wrong about what was just emitted; the counter can.
+// The padding count comes from the measured emission and not from the counter.
+// Measuring cannot be wrong about what was just emitted; the counter can.
 //
-// Their two checks are reproduced as ASSERTs, matching the recon, and not as
-// RELEASE_ASSERTs: the disagreement above means the first one is not a property
-// this tree has, and a check known to be false is worse than no check. (Their
-// release build does still contain the two calls to the counter, which an ASSERT
-// would have compiled out. That is unexplained.)
+// Both checks are RELEASE_ASSERTs. They were ASSERTs, on the grounds that the
+// first one was not a property this tree had -- the counter measured
+// PrepareLargeOffset, and LoadWordFromPoolIndex and StoreWordToPoolIndex have a
+// ladder of their own that came out one instruction shorter at offset 2^24.
+// That was our bug and it is fixed in the counter, so the check is now true for
+// every offset those two emitters can be given, and a check that only exists in
+// debug builds is no check at all here: PadLoadStore is gated on
+// FLAG_precompiled_mode, so the only builds that run it at all are gen_snapshot
+// builds, and those are release or product. Leaving it as an ASSERT meant the
+// property was never once tested. (Their release build likewise still contains
+// the two calls to the counter, which an ASSERT would have compiled out.)
+//
+// ⚠️ The exception, still open, is LoadDoubleWordFromPoolIndex, the PairOffset
+// kind. Its second rung takes `add TMP, PP, #offset` for any immediate an add
+// can hold; PrepareLargeOffset, which the counter still measures for that kind,
+// additionally insists the low twelve bits be a valid imm7 pair offset. So the
+// two disagree from the first pool index whose offset exceeds the imm7 range
+// until the offset passes 4096 -- index 62 upwards, which is not a corner:
+// flow_graph_compiler_arm64.cc emits this for every AOT instance call, and
+// making the check below unconditional aborts gen_snapshot on hello.dart.
+//
+// That abort is what makes the carve-out a finding rather than a convenience:
+// the disagreement is reachable, so today the editor declines those sites. But
+// which of the two ladders their counter follows is undetermined, and their
+// emitter here is upstream code we have not diverged from, so guessing would be
+// free invention. Nothing is changed to suit either side, and the release check
+// is applied only where the ladder is known. ObjectPoolEditor_CountFollows-
+// PrepareLargeOffset pins the case, and ObjectPoolEditor::Edit's own self-check
+// declines such a site instead of corrupting it.
+//
+// ⚠️ Re-entrant, and the guard below is not defensive tidiness. AssembleReplace-
+// ment wraps this around LoadWordFromPoolIndex, StoreWordToPoolIndex and
+// LoadDoubleWordFromPoolIndex, and under FLAG_precompiled_mode those three wrap
+// it around themselves -- so in gen_snapshot, and only in gen_snapshot, every
+// rewritten access ran two nested PadLoadStores. The bytes came out right,
+// because padding to a fixed footprint is idempotent, but the outer call then
+// measured `emitted` as the already-padded three and compared it against the
+// unpadded count. That is why the outer wrapper cannot be dropped instead: with
+// the gate shut -- every unit test, and any non-AOT use -- the inner one never
+// runs and the outer one is the only thing doing the padding.
+//
+// So the outermost call owns the footprint: it measures the raw emission,
+// checks
+// it and pads it once, and a nested call just runs its body. That was invisible
+// until the checks became RELEASE_ASSERTs, because the only builds that open
+// the
+// gate are release and product builds, which is exactly where an ASSERT is not.
 //
 // Note also that this fork does not make Shorebird's companion change, which is
 // to route the nineteen upstream emitters -- Load, LoadImmediate,
@@ -1135,17 +1217,25 @@ void Assembler::PadLoadStore(std::function<void()> emit,
                              int32_t offset,
                              OperandSize sz,
                              Address::AddressType addr_type) {
+  if (in_pad_load_store_) {
+    emit();
+    return;
+  }
+  in_pad_load_store_ = true;
   const intptr_t start = CodeSize();
   emit();
+  in_pad_load_store_ = false;
   const intptr_t emitted = (CodeSize() - start) / Instr::kInstrSize;
-  ASSERT(emitted ==
-         InstructionCountForLoadStoreFromOffset(offset, sz, addr_type));
+  if (addr_type != Address::AddressType::PairOffset) {
+    RELEASE_ASSERT(emitted == InstructionCountForLoadStoreFromOffset(
+                                  offset, sz, addr_type));
+  }
   if (base != PP) return;
   for (intptr_t i = emitted; i < kObjectPoolLoadStoreMinInstructionCount; i++) {
     nop();
   }
-  ASSERT((CodeSize() - start) <=
-         kObjectPoolLoadStoreMinInstructionCount * Instr::kInstrSize);
+  RELEASE_ASSERT((CodeSize() - start) <=
+                 kObjectPoolLoadStoreMinInstructionCount * Instr::kInstrSize);
 }
 
 Address Assembler::PrepareLargeOffset(Register base,
