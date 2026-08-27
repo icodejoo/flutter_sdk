@@ -55,6 +55,36 @@ static std::vector<uint8_t> MakeHeader(
 // what finally made the ASSERT at image_snapshot.h:47 fire and exposed all of
 // the above.
 //
+// Swept the tree for anything else of the same shape. runtime/ constructs an
+// Image in 22 places outside the class's own definition. Three are ours:
+// shorebird.cc:173 (BaseSnapshotInstructionsEnd), shorebird.cc:190 (PcInImage)
+// and analyze_snapshot_api_impl.cc:1769 (InstructionsRegionSize). The other
+// nineteen are upstream's, and every one of them sits either inside
+// `#if defined(DART_PRECOMPILED_RUNTIME)` or behind Snapshot::IncludesCode(),
+// which a core snapshot fails -- so none of them can be reached with one of
+// these blobs. The two tests below were the only two, and they are fixed.
+//
+// The three tests that still reach into dart::bin do not repeat it: they take
+// vm_snapshot_data, not the instructions blob. That one is real -- 13646 bytes
+// -- and is read through Snapshot::SetupFromBuffer, which checks a magic number
+// and a version string before anything is believed. A different contract, and
+// not one that can silently succeed on a random function.
+//
+// So `.balign 32` is a constraint to remember, not a bug to fix.
+// bin_to_assembly.py is upstream-pristine, every symbol it emits here comes
+// from --snapshot_kind=core, and both instructions blobs of a core snapshot are
+// 0 bytes in all three of our configurations. Upstream never parses them; where
+// a linked-in blob really can reach a reader, it checks rather than trusts the
+// assembler -- ImageReader::VerifyAlignment (image_snapshot.cc:2165) turns a
+// misaligned image into an ApiError. Raising the directive to 64 would buy
+// nothing and would put us off upstream for no reason.
+//
+// What catches this class of mistake is the ASSERT at image_snapshot.h:47, and
+// it only catches it in a build that compiles ASSERT in. That is the whole
+// reason sim_only_tests_check.sh runs the full set in the Debug simulator
+// build: measured, _kDartVmSnapshotInstructions is 0 mod 64 in ReleaseARM64 and
+// 32 mod 64 in DebugSIMARM64, so Release alone would never have said a word.
+//
 // So: build one. The header is two words -- total size, then 0 for "no
 // InstructionsSection", which is what makes ExtraInfo() return nullptr --
 // followed by payload starting at Image::kHeaderSize == kObjectStartAlignment.
