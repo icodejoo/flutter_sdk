@@ -284,6 +284,27 @@ VM_UNIT_TEST_CASE(Shorebird_UsingLinkingNeedsBothHalves) {
 // header a second time, which it used to, with a 65536-entry bound that
 // disagreed with LinkOracle's. This exercises the whole path against a real
 // file so that the delegation is checked rather than assumed.
+//
+// Both of the next two tests are per-configuration, and that is not a dodge --
+// the entry point itself is. Its whole body sits behind
+//   #if defined(SIMULATOR_AVAILABLE) && defined(TARGET_ARCH_ARM64)
+// in dart_api_impl.cc, because the last thing it does is hand the path to
+// Simulator::SetPendingVmcodeFile, which only that Simulator declares. In a
+// build with no Simulator compiled in, the #else can only `return false`, and
+// nothing installs an oracle. Asserting the linking behaviour there does not
+// test the entry point, it tests the wrong configuration: measured 2026-08-27,
+// both of these pass in xcodebuild/DebugSIMARM64 (dart_force_simulator = true)
+// and both fail in xcodebuild/ReleaseARM64, which is not one.
+//
+// So each test asserts the contract of the build it is compiled into. The #else
+// arms are deliberately positive assertions about the stub -- returns false,
+// installs nothing -- rather than an #if that quietly removes the test, because
+// "this configuration does not support it" is itself a claim worth checking.
+//
+// The dereferences are guarded. Before that, a failed EXPECT on shared() was
+// followed by shared()->entry_count() on a null pointer, so the whole binary
+// died of SIGSEGV and the two EXPECT lines that had already explained why
+// scrolled past inside a crash dump.
 VM_UNIT_TEST_CASE(Shorebird_LoadVmcodeGoesThroughReadLinkHeader) {
   LinkOracle::Install(nullptr);
 
@@ -302,10 +323,18 @@ VM_UNIT_TEST_CASE(Shorebird_LoadVmcodeGoesThroughReadLinkHeader) {
          static_cast<ssize_t>(tail.size()));
   close(fd);
 
+#if defined(SIMULATOR_AVAILABLE) && defined(TARGET_ARCH_ARM64)
   EXPECT(Dart_ShorebirdLoadVmcode(path));
   EXPECT(LinkOracle::shared() != nullptr);
-  EXPECT_EQ(static_cast<intptr_t>(3), LinkOracle::shared()->entry_count());
-  EXPECT(LinkOracle::shared()->HasPatch());
+  if (LinkOracle::shared() != nullptr) {
+    EXPECT_EQ(static_cast<intptr_t>(3), LinkOracle::shared()->entry_count());
+    EXPECT(LinkOracle::shared()->HasPatch());
+  }
+#else
+  // No Simulator compiled in: the stub refuses the file without reading it.
+  EXPECT(!Dart_ShorebirdLoadVmcode(path));
+  EXPECT(LinkOracle::shared() == nullptr);
+#endif
 
   unlink(path);
   LinkOracle::Install(nullptr);
@@ -313,6 +342,10 @@ VM_UNIT_TEST_CASE(Shorebird_LoadVmcodeGoesThroughReadLinkHeader) {
 
 // A header that pairs nothing is well-formed. It loads, and the return value
 // says there is nothing to link rather than that the file was bad.
+//
+// False for two different reasons in the two configurations, which is why the
+// oracle is checked and not just the return value: with a Simulator the file
+// loaded and there is nothing to link, without one the file was never read.
 VM_UNIT_TEST_CASE(Shorebird_LoadVmcodeEmptyTableLoadsButHasNoPatch) {
   LinkOracle::Install(nullptr);
 
@@ -326,8 +359,14 @@ VM_UNIT_TEST_CASE(Shorebird_LoadVmcodeEmptyTableLoadsButHasNoPatch) {
   close(fd);
 
   EXPECT(!Dart_ShorebirdLoadVmcode(path));
+#if defined(SIMULATOR_AVAILABLE) && defined(TARGET_ARCH_ARM64)
   EXPECT(LinkOracle::shared() != nullptr);
-  EXPECT(!LinkOracle::shared()->HasPatch());
+  if (LinkOracle::shared() != nullptr) {
+    EXPECT(!LinkOracle::shared()->HasPatch());
+  }
+#else
+  EXPECT(LinkOracle::shared() == nullptr);
+#endif
 
   unlink(path);
   LinkOracle::Install(nullptr);
