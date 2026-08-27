@@ -212,6 +212,21 @@ class ShorebirdLinker {
   static bool DDSlotWasRewritten(long slot);
   static void ResetDDSlotRewrites();
 
+  // Resets DD slot state on the singleton so that a subsequent test can call
+  // InitializeWithDDSlotVoters again.  TEST-ONLY: gen_snapshot never needs
+  // this.  run_vm_tests runs every case in a single process, so tests that
+  // call InitializeWithDDSlotVoters must call this before the next test can
+  // do so.
+  //
+  // When keep_resolution is false (the default), resolution_ is also deleted
+  // and nulled, restoring fully-fresh state.  When keep_resolution is true,
+  // the existing resolution_ is preserved so that the next ResolveDDSlots call
+  // sees it as a previous resolution — the mechanism needed to exercise the
+  // verify-only and rescue paths in tests.
+  //
+  // Does NOT reset g_dd_rewritten_slots; use ResetDDSlotRewrites() for that.
+  void ResetDDSlotsForTest(bool keep_resolution = false);
+
   // Shorebird's class table mapper, decoded from
   // InitializeWithClassTableLinkInfo at 0x10019a448..0x10019a608. See the
   // definition for how each step was read; the counters it fills are the four
