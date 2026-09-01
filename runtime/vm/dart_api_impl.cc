@@ -7310,8 +7310,8 @@ DART_EXPORT bool Dart_ShorebirdLoadVmcode(const char* vmcode_path) {
 }  // namespace dart
 
 DART_EXPORT size_t Dart_SnapshotDataSize(const uint8_t* snapshot) {
-  const dart::Snapshot* s = dart::Snapshot::SetupFromAddress(snapshot);
-  if (s == nullptr || !s->IsValid()) return 0;
+  const dart::Snapshot* s = dart::Snapshot::SetupFromBuffer(snapshot);
+  if (s == nullptr || !s->check_magic()) return 0;
   return static_cast<size_t>(s->length());
 }
 
