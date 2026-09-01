@@ -6,7 +6,7 @@
 
 #include <string.h>
 
-#if defined(DART_HOST_OS_MACOS)
+#if defined(DART_TARGET_OS_MACOS) && !defined(DART_TARGET_OS_MACOS_IOS)
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
 #endif
@@ -204,7 +204,7 @@ void WrapperAllocator::EnsureStubPage() {
 // the *generated* stub's page is not executable, but it says nothing about a
 // stub range that points into the host binary's own __TEXT, which is what
 // wrapper_test.cc's TestStubCodeRange does.
-#if defined(DART_HOST_OS_MACOS)
+#if defined(DART_TARGET_OS_MACOS) && !defined(DART_TARGET_OS_MACOS_IOS)
 static bool IsExecutableMapping(uword address) {
   mach_vm_address_t region = static_cast<mach_vm_address_t>(address);
   mach_vm_size_t region_size = 0;
@@ -220,7 +220,7 @@ static bool IsExecutableMapping(uword address) {
   if (region > static_cast<mach_vm_address_t>(address)) return false;
   return (info.protection & VM_PROT_EXECUTE) != 0;
 }
-#endif  // defined(DART_HOST_OS_MACOS)
+#endif  // defined(DART_TARGET_OS_MACOS) && !defined(DART_TARGET_OS_MACOS_IOS)
 
 VirtualMemory* WrapperAllocator::AllocateWrapperPage() {
   EnsureStubPage();
@@ -272,7 +272,7 @@ VirtualMemory* WrapperAllocator::AllocateWrapperPage() {
   // something equivalent for the CPU->Sim direction, where host code must be
   // able to branch to the wrapper. We have no evidence of what, so this does not
   // invent one; it makes the page hold the right bytes and leaves that open.
-#if defined(DART_HOST_OS_MACOS)
+#if defined(DART_TARGET_OS_MACOS) && !defined(DART_TARGET_OS_MACOS_IOS)
   const bool can_remap = IsExecutableMapping(stub_page_->start());
 #else
   const bool can_remap = false;
@@ -288,7 +288,7 @@ VirtualMemory* WrapperAllocator::AllocateWrapperPage() {
     return page;
   }
 
-#if defined(DART_HOST_OS_MACOS)
+#if defined(DART_TARGET_OS_MACOS) && !defined(DART_TARGET_OS_MACOS_IOS)
   if (!stub_page_->DuplicateRX(page)) {
     delete page;
     return nullptr;
