@@ -7303,3 +7303,15 @@ DART_EXPORT bool Dart_ShorebirdLoadVmcode(const char* vmcode_path) {
 }
 
 }  // namespace dart
+
+DART_EXPORT size_t Dart_SnapshotDataSize(const uint8_t* snapshot) {
+  const dart::Snapshot* s = dart::Snapshot::SetupFromAddress(snapshot);
+  if (s == nullptr || !s->IsValid()) return 0;
+  return static_cast<size_t>(s->length());
+}
+
+DART_EXPORT size_t Dart_SnapshotInstrSize(const uint8_t* snapshot) {
+  // The instructions image starts with an Image header whose first word is the
+  // total image size. This mirrors dart::Image::FieldValue(ImageSize).
+  return static_cast<size_t>(*reinterpret_cast<const uintptr_t*>(snapshot));
+}

@@ -62,4 +62,30 @@ DART_EXPORT Dart_LoadedElf* Dart_LoadELF_Memory(
 /// each time it is called, and the results must be unloaded separately.
 DART_EXPORT void Dart_UnloadELF(Dart_LoadedElf* loaded);
 
+#ifdef __cplusplus
+namespace dart {
+namespace bin {
+// Shorebird: the patch ELF carries only the isolate pair (vm folded in).
+// kReadOnly mirrors bin::File::kReadOnly and is passed as the mode param to
+// the 6-parameter Dart_LoadELF variant below.
+constexpr int kReadOnly = 0;
+}  // namespace bin
+}  // namespace dart
+
+// Shorebird variant of Dart_LoadELF: drops the separate vm snapshot pair
+// (the VM isolate is folded into the isolate group in modern AOT) and adds a
+// mode parameter. The mode value is accepted but not consulted -- the mapping
+// is always read-only.
+inline Dart_LoadedElf* Dart_LoadELF(const char* filename,
+                                     uint64_t file_offset,
+                                     const char** error,
+                                     const uint8_t** snapshot_data,
+                                     const uint8_t** snapshot_instrs,
+                                     int /*mode*/) {
+  return Dart_LoadELF(filename, file_offset, error,
+                      nullptr, nullptr,
+                      snapshot_data, snapshot_instrs);
+}
+#endif  // __cplusplus
+
 #endif  // RUNTIME_BIN_ELF_LOADER_H_

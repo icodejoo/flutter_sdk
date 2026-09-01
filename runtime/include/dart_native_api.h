@@ -221,4 +221,7 @@ Dart_FinalizeAllClasses(void);
  */
 DART_EXPORT void* Dart_ExecuteInternalCommand(const char* command, void* arg);
 
+DART_EXPORT size_t Dart_SnapshotDataSize(const uint8_t* snapshot);
+DART_EXPORT size_t Dart_SnapshotInstrSize(const uint8_t* snapshot);
+
 #endif /* INCLUDE_DART_NATIVE_API_H_ */ /* NOLINT */
