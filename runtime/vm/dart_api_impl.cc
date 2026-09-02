@@ -7279,7 +7279,7 @@ DART_EXPORT bool Dart_ShorebirdLoadVmcode(const char* vmcode_path) {
   uint32_t n_entries = 0;
   if (fread(&n_entries, 4, 1, f) != 1) { fclose(f); return false; }
   // Only an overflow guard; LinkOracle applies the real limit.
-  if (n_entries > (SIZE_MAX - 4) / 8) { fclose(f); return false; }
+  if (static_cast<size_t>(n_entries) > (SIZE_MAX - 4) / 8) { fclose(f); return false; }
 
   const size_t header_size = 4 + static_cast<size_t>(n_entries) * 8;
   std::unique_ptr<uint8_t[]> header(new uint8_t[header_size]);
