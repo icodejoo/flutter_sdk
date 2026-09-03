@@ -1339,6 +1339,20 @@ void main(int argc, char** argv) {
       app_snapshot->SetBuffers(&vm_snapshot_data, &vm_snapshot_instructions,
                                &app_isolate_snapshot_data,
                                &app_isolate_snapshot_instructions);
+      // flutter_hot_patcher: host repro harness for the Shorebird base-snapshot
+      // path. The engine registers the base snapshots from ConfigureShorebird
+      // before the isolate exists; nothing on the host ever did, so everything
+      // gated on BaseSnapshotsAreSet() -- ReadBaseInstructionsTable() above all
+      // -- had zero coverage outside a device. Setting FHP_SETBASE registers the
+      // app's own snapshot as its base, which is exactly the unpatched case the
+      // engine hits on every boot once a shorebird.yaml is present.
+      // Argument order is the engine's: isolate data, isolate instructions,
+      // vm data, vm instructions (shell/common/shorebird/shorebird.cc).
+      if (getenv("FHP_SETBASE") != nullptr) {
+        Shorebird_SetBaseSnapshots(app_isolate_snapshot_data,
+                                   app_isolate_snapshot_instructions,
+                                   vm_snapshot_data, vm_snapshot_instructions);
+      }
     } else if (app_snapshot == nullptr && Dart_IsPrecompiledRuntime()) {
       Syslog::PrintErr(
           "%s is not an AOT snapshot,"

@@ -70,8 +70,11 @@ class LinkOracle {                                         // their :27
   static std::unique_ptr<LinkOracle> fromBuffer(const uint8_t* buffer,
                                                 size_t size);
 
-  // their :63. `4 + 8 * entry_count`, or 0 when `size` cannot even hold the
-  // count or cannot hold the table the count declares.
+  // their :63. The ELF's file offset: `4 + 8 * entry_count` rounded up to the
+  // snapshot alignment, because that is where the writer puts the ELF and
+  // Dart_LoadELF refuses an offset that is not page-aligned. 0 when `size`
+  // cannot even hold the count, cannot hold the table the count declares, or
+  // leaves no room for the ELF after the pad.
   static size_t ReadHeaderSize(const uint8_t* buffer, size_t size);
 
   // their :56. False for a table that pairs nothing -- a patch in which every

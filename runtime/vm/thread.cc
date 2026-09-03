@@ -1674,6 +1674,21 @@ void Thread::SetupDartMutatorStateDependingOnSnapshot(IsolateGroup* group) {
     // is not a patched app.
     base_instructions_entry_point_ = BaseSnapshotInstructions();
     base_instructions_end_ = BaseSnapshotInstructionsEnd();
+
+    // Shorebird: the two stubs the Resume stub dispatches to once a base range
+    // exists. Same situation the pair above was in -- accessors, setters and
+    // offset getters all present, nothing ever writing them -- except these are
+    // *read by generated code on a live path*: with a base set, Resume's
+    // have_base_range arm ends in `Jump(resume_on_{cpu,simulator}_entry_point)`.
+    // Left at zero that is a jump to 0, and the only reason it never showed up
+    // is that every test so far ran with no base snapshot, so control took the
+    // no-base fast path instead. Registering the base snapshots was enough to
+    // segfault at the first await (2026-09-03, host repro FHP_SETBASE=1).
+    // Where the write belongs is our choice, not recovered from theirs; here is
+    // where the range it guards is computed, so the two cannot disagree.
+    resume_on_cpu_entry_point_ = StubCode::ResumeOnCPU().EntryPoint();
+    resume_on_simulator_entry_point_ =
+        StubCode::ResumeOnSimulator().EntryPoint();
 #define INIT_ENTRY_POINT(name)                                                 \
   if (object_store->name() != Object::null()) {                                \
     name##_entry_point_ = Function::EntryPointOf(object_store->name());        \
