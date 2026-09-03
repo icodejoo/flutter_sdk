@@ -1171,7 +1171,7 @@ void RunMainIsolate(const char* script_name,
       vmcode_file->ReadFully(&n_entries, 4);
       // Get base instructions base address (the currently loaded snapshot)
       const uword base_instr_base =
-          reinterpret_cast<uword>(app_isolate_snapshot_instructions);
+          reinterpret_cast<uword>(app_snapshot_text);
       // Get patch instructions base: it's in the ELF that follows the header
       // For now, patch ELF is same-offset layout as base ELF, so we use
       // the same base address after loading the patch.
@@ -1447,6 +1447,18 @@ void main(int argc, char** argv) {
       }
       vm_run_app_snapshot = true;
       app_snapshot->SetBuffers(&app_snapshot_data, &app_snapshot_text);
+      // flutter_hot_patcher: host repro harness for the Shorebird base-snapshot
+      // path. The engine registers the base snapshots from ConfigureShorebird
+      // before the isolate exists; nothing on the host ever did, so everything
+      // gated on BaseSnapshotsAreSet() -- ReadBaseInstructionsTable() above all
+      // -- had zero coverage outside a device. Setting FHP_SETBASE registers the
+      // app's own snapshot as its base, which is exactly the unpatched case the
+      // engine hits on every boot once a shorebird.yaml is present.
+      // 3.14 has one snapshot. Use that pair for both legacy slots.
+      if (getenv("FHP_SETBASE") != nullptr) {
+        Shorebird_SetBaseSnapshots(app_snapshot_data, app_snapshot_text,
+                                   app_snapshot_data, app_snapshot_text);
+      }
     } else if (app_snapshot == nullptr && Dart_IsPrecompiledRuntime()) {
       Syslog::PrintErr(
           "%s is not an AOT snapshot,"
