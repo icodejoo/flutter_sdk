@@ -1482,7 +1482,8 @@ class Thread : public ThreadState, public IntrusiveDListEntry<Thread> {
 #endif
   }
 
-#if defined(DART_INCLUDE_SIMULATOR)
+#if defined(SIMULATOR_AVAILABLE) || defined(TARGET_ARCH_ARM64)
+  static intptr_t simulator_offset() { return OFFSET_OF(Thread, simulator_); }
   Simulator* simulator() const { return simulator_; }
   void set_simulator(Simulator* value) { simulator_ = value; }
 #endif
@@ -1808,7 +1809,7 @@ class Thread : public ThreadState, public IntrusiveDListEntry<Thread> {
   HeapProfileSampler heap_sampler_;
 #endif
 
-#if defined(DART_INCLUDE_SIMULATOR)
+#if defined(SIMULATOR_AVAILABLE) || defined(TARGET_ARCH_ARM64)
   Simulator* simulator_ = nullptr;
 #endif
 

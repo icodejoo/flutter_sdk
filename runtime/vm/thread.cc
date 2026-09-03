@@ -49,7 +49,7 @@ Thread::~Thread() {
   ASSERT(!ActiveMutatorStolenField::decode(safepoint_state_));
   ASSERT(deopt_context_ ==
          nullptr);  // No deopt in progress when thread is deleted.
-#if defined(DART_INCLUDE_SIMULATOR)
+#if defined(SIMULATOR_AVAILABLE)
   delete simulator_;
   simulator_ = nullptr;
 #endif

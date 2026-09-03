@@ -811,8 +811,8 @@ static void GenerateEnterSimulator(Assembler* assembler,
   constexpr intptr_t kSimPc = 0x310;        // Simulator::pc_
   constexpr intptr_t kSimCFrameSize = 0xd0;
 
-  __ ldr(R10, Address(THR, target::Thread::isolate_offset()), kEightBytes);
-  __ ldr(R10, Address(R10, 0x20), kEightBytes);
+  __ mov(R10, THR);
+  __ ldr(R10, Address(R10, dart::Thread::simulator_offset()), kEightBytes);
   __ str(R11, Address(R10, kSimPc), kEightBytes);
   // Their CPU->Sim stub stores the PC twice -- once in the stub generator and
   // once inside RunOnSimulator. ResumeOnSimulator stores it once. Reproducing
@@ -1057,9 +1057,8 @@ void StubCodeCompiler::GenerateCallSimulatorFromFfiTrampolineStub() {
   __ stp(R29, R30, Address::Pair(CSP, -16, Address::PairPreIndex));
   __ mov(R29, CSP);
 
-  __ ldr(R11, Address(THR, compiler::target::Thread::isolate_offset()),
-         kEightBytes);
-  __ ldr(R11, Address(R11, 0x20), kEightBytes);
+  __ mov(R11, THR);
+  __ ldr(R11, Address(R11, dart::Thread::simulator_offset()), kEightBytes);
 
   __ stp(R0, R1, Address::Pair(R11, 0 * kSimReg));
   __ stp(R2, R3, Address::Pair(R11, 2 * kSimReg));
@@ -1540,10 +1539,10 @@ void StubCodeCompiler::GenerateRunDartOnCPUStub() {
   __ ldp(R0, R1, Address::Pair(R1, 0 * kSimReg));
   __ blr(TMP);
 
-  // Write everything back through the isolate's simulator pointer; x1 was
+  // Write everything back through the thread's simulator pointer; x1 was
   // consumed as an argument.
-  __ ldr(R10, Address(THR, target::Thread::isolate_offset()), kEightBytes);
-  __ ldr(R10, Address(R10, 0x20), kEightBytes);
+  __ mov(R10, THR);
+  __ ldr(R10, Address(R10, dart::Thread::simulator_offset()), kEightBytes);
   __ stp(R0, R1, Address::Pair(R10, 0 * kSimReg));
   __ stp(R2, R3, Address::Pair(R10, 2 * kSimReg));
   __ stp(R4, R5, Address::Pair(R10, 4 * kSimReg));

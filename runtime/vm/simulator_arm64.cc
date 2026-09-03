@@ -4453,6 +4453,19 @@ void Simulator::InstructionDecode(Instr* instr) {
 }
 
 void Simulator::Execute() {
+  // Set is_simulating_ = 1 while the Simulator is running so that the
+  // TransitionDartToSimulatorIfNeeded stub body, when interpreted by the
+  // Simulator, takes the fast path (br x11) instead of re-entering the
+  // Simulator via the enter_simulator branch.  Without this, the stub always
+  // sees is_simulating_=0 and tries to nest Simulator::Execute(), which
+  // crashes when it loads isolate->simulator_ at an incorrect offset.
+  Thread* const sim_thread = Thread::Current();
+  const bool was_simulating =
+      (sim_thread != nullptr && sim_thread->is_simulating() != 0);
+  if (sim_thread != nullptr && !was_simulating) {
+    sim_thread->set_is_simulating(1);
+  }
+
   if (FLAG_stop_sim_at == ULLONG_MAX && FLAG_trace_sim_after == ULLONG_MAX)
       [[unlikely]] {
     ExecuteNoTrace();
@@ -4462,6 +4475,10 @@ void Simulator::Execute() {
 
   // We can't instrument the runtime.
   memory_.FlushAll();
+
+  if (sim_thread != nullptr && !was_simulating) {
+    sim_thread->set_is_simulating(0);
+  }
 }
 
 void Simulator::ExecuteNoTrace() {
