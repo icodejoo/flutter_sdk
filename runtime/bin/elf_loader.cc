@@ -291,7 +291,7 @@ bool LoadedElf::LoadSegments() {
     if (header.flags == (dart::elf::PF_R | dart::elf::PF_W)) {
       map_type = File::kReadWrite;
     } else if (header.flags == (dart::elf::PF_R | dart::elf::PF_X)) {
-      map_type = File::kReadExecute;
+      map_type = File::kReadOnly;  // iOS denies PROT_EXEC on data files; Simulator doesn't need it
     } else if (header.flags == dart::elf::PF_R) {
       map_type = File::kReadOnly;
     } else {
