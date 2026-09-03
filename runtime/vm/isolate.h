@@ -1321,6 +1321,7 @@ class Isolate : public IntrusiveDListEntry<Isolate> {
 
   Simulator* simulator() const { return simulator_; }
   void set_simulator(Simulator* value) { simulator_ = value; }
+  static intptr_t simulator_offset() { return OFFSET_OF(Isolate, simulator_); }
 
   void IncrementSpawnCount();
   void DecrementSpawnCount();

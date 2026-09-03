@@ -662,7 +662,10 @@ static void GenerateEnterSimulator(Assembler* assembler,
   constexpr intptr_t kSimCFrameSize = 0xd0;
 
   __ ldr(R10, Address(THR, target::Thread::isolate_offset()), kEightBytes);
-  __ ldr(R10, Address(R10, 0x20), kEightBytes);
+  // In Shorebird's binary the Simulator sits at Isolate+0x20 because they
+  // reorganised Isolate's private members.  In our Dart fork the field is
+  // further down.  Use the real host offset so both binaries are correct.
+  __ ldr(R10, Address(R10, dart::Isolate::simulator_offset()), kEightBytes);
   __ str(R11, Address(R10, kSimPc), kEightBytes);
   // Their CPU->Sim stub stores the PC twice -- once in the stub generator and
   // once inside RunOnSimulator. ResumeOnSimulator stores it once. Reproducing
@@ -909,7 +912,7 @@ void StubCodeCompiler::GenerateCallSimulatorFromFfiTrampolineStub() {
 
   __ ldr(R11, Address(THR, compiler::target::Thread::isolate_offset()),
          kEightBytes);
-  __ ldr(R11, Address(R11, 0x20), kEightBytes);
+  __ ldr(R11, Address(R11, dart::Isolate::simulator_offset()), kEightBytes);
 
   __ stp(R0, R1, Address::Pair(R11, 0 * kSimReg));
   __ stp(R2, R3, Address::Pair(R11, 2 * kSimReg));
@@ -1393,7 +1396,7 @@ void StubCodeCompiler::GenerateRunDartOnCPUStub() {
   // Write everything back through the isolate's simulator pointer; x1 was
   // consumed as an argument.
   __ ldr(R10, Address(THR, target::Thread::isolate_offset()), kEightBytes);
-  __ ldr(R10, Address(R10, 0x20), kEightBytes);
+  __ ldr(R10, Address(R10, dart::Isolate::simulator_offset()), kEightBytes);
   __ stp(R0, R1, Address::Pair(R10, 0 * kSimReg));
   __ stp(R2, R3, Address::Pair(R10, 2 * kSimReg));
   __ stp(R4, R5, Address::Pair(R10, 4 * kSimReg));
