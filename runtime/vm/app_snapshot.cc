@@ -10316,7 +10316,13 @@ Deserializer::EntryPoints Deserializer::WrapCode(CodePtr code,
   // ARM64 — which is PROT_READ-only and faults immediately (B6 crash).
   // Identity lets the Simulator interpret the patch bytecode directly.
   if (!IsLinkingEnabled()) {
+    // In a Simulator build the code will be interpreted, so charge sim.
+    // In a native (ProductARM64) build the code runs on CPU.
+#if defined(DART_INCLUDE_SIMULATOR)
     stats_.Record(LinkOracle::RunTarget::sim, length);
+#else
+    stats_.Record(LinkOracle::RunTarget::cpu, length);
+#endif
     return EntryPoints(payload_start, identity, payload_info);
   }
 
