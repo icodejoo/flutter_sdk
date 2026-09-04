@@ -10374,6 +10374,15 @@ Deserializer::EntryPoints Deserializer::WrapCode(CodePtr code,
   // Identity lets the Simulator interpret the patch's own bytecode directly,
   // which is safe and correct since patch and base bytes are provably identical
   // for every is_cpu() function.
+#if defined(DART_INCLUDE_SIMULATOR)
+  // Assert the premise: link%=100% means patch and base bytes are identical
+  // for every is_cpu() function. If this fires, the patch was accepted with
+  // link < 100%, which would give the Simulator wrong bytecode silently.
+  RELEASE_ASSERT(
+      ::memcmp(reinterpret_cast<const void*>(payload_start),
+               reinterpret_cast<const void*>(base_entry),
+               static_cast<size_t>(length)) == 0);
+#endif
   return EntryPoints(payload_start, identity, payload_info);
 }
 
