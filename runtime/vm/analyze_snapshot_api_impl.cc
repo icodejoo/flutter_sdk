@@ -1348,10 +1348,20 @@ void CollectAllCodes(
         // Code::QualifiedName is what produces their "[Optimized] X" form; it
         // is the same function Dart uses everywhere else, so the prefix comes
         // from upstream rather than being pasted on here.
+        // kScrubbedName (not kUserVisibleName) so that mixin-application classes
+        // render their full &-joined chain (e.g.
+        // "__Map&_HashVMBase&MapMixin&_HashBase._hashCode") rather than only
+        // the last mixin's name. Function names are identical under both
+        // visibilities (both call UserVisibleNameCString); only the class prefix
+        // differs for mixin-application owners.
         entry.name = code.QualifiedName(
-            NameFormattingParams(Object::kUserVisibleName));
+            NameFormattingParams(Object::kScrubbedName));
       } else if (code.IsStubCode()) {
-        entry.name = std::string("[Stub] ") + code.Name();
+        const char* stub_name = code.Name();
+        // [unknown stub] already starts with "["; don't double-bracket it.
+        entry.name = (strcmp(stub_name, "[unknown stub]") == 0)
+                         ? stub_name
+                         : std::string("[Stub] ") + stub_name;
       } else {
         entry.name = code.Name();
       }
