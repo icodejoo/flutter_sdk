@@ -30,8 +30,11 @@ namespace elf {
 class LoadedElf {
  public:
   explicit LoadedElf(std::unique_ptr<Mappable> mappable,
-                     uint64_t elf_data_offset)
-      : mappable_(std::move(mappable)), elf_data_offset_(elf_data_offset) {}
+                     uint64_t elf_data_offset,
+                     File::MapType exec_segment_map_type = File::kReadExecute)
+      : mappable_(std::move(mappable)),
+        elf_data_offset_(elf_data_offset),
+        exec_segment_map_type_(exec_segment_map_type) {}
 
   ~LoadedElf();
 
@@ -75,6 +78,7 @@ class LoadedElf {
   // Initialized on a successful Load().
   std::unique_ptr<Mappable> mappable_;
   const uint64_t elf_data_offset_;
+  const File::MapType exec_segment_map_type_;
 
   // Initialized on error.
   const char* error_ = nullptr;
@@ -291,7 +295,7 @@ bool LoadedElf::LoadSegments() {
     if (header.flags == (dart::elf::PF_R | dart::elf::PF_W)) {
       map_type = File::kReadWrite;
     } else if (header.flags == (dart::elf::PF_R | dart::elf::PF_X)) {
-      map_type = File::kReadOnly;  // iOS denies PROT_EXEC on data files; Simulator doesn't need it
+      map_type = exec_segment_map_type_;
     } else if (header.flags == dart::elf::PF_R) {
       map_type = File::kReadOnly;
     } else {
@@ -477,6 +481,37 @@ DART_EXPORT Dart_LoadedElf* Dart_LoadELF_Memory(const uint8_t* snapshot,
       new LoadedElf(std::move(mappable), /*elf_data_offset=*/0));
 
   if (!elf->Load() || !elf->ResolveSymbols(snapshot_data, snapshot_text)) {
+    *error = elf->error();
+    return nullptr;
+  }
+
+  return reinterpret_cast<Dart_LoadedElf*>(elf.release());
+}
+
+// Shorebird variant: isolate-only (no separate vm pair) + explicit mode.
+// mode == dart::bin::kReadOnly (0) maps executable segments read-only, which
+// is required on iOS where PROT_EXEC is denied for data files loaded by the
+// Dart VM embedder.  Any other value restores the upstream kReadExecute mapping.
+DART_EXPORT Dart_LoadedElf* Dart_LoadELF_Shorebird(
+    const char* filename,
+    uint64_t file_offset,
+    const char** error,
+    const uint8_t** snapshot_data,
+    const uint8_t** snapshot_instrs,
+    int mode) {
+  std::unique_ptr<Mappable> mappable(Mappable::FromPath(filename));
+  if (mappable == nullptr) {
+    *error = "Couldn't open file.";
+    return nullptr;
+  }
+  const dart::bin::File::MapType exec_map =
+      (mode == dart::bin::kReadOnly) ? dart::bin::File::kReadOnly
+                                     : dart::bin::File::kReadExecute;
+  std::unique_ptr<LoadedElf> elf(
+      new LoadedElf(std::move(mappable), file_offset, exec_map));
+
+  if (!elf->Load() ||
+      !elf->ResolveSymbols(nullptr, nullptr, snapshot_data, snapshot_instrs)) {
     *error = elf->error();
     return nullptr;
   }

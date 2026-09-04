@@ -47,6 +47,18 @@ DART_EXPORT Dart_LoadedElf* Dart_LoadELF_Memory(const uint8_t* snapshot,
                                                 const uint8_t** snapshot_data,
                                                 const uint8_t** snapshot_text);
 
+/// Shorebird variant: isolate-only ELF (no separate VM snapshot pair) with an
+/// explicit mode parameter controlling how executable segments are mapped.
+/// Pass dart::bin::kReadOnly (0) on iOS where PROT_EXEC is denied for data
+/// files; pass any other value to get the upstream kReadExecute mapping.
+DART_EXPORT Dart_LoadedElf* Dart_LoadELF_Shorebird(
+    const char* filename,
+    uint64_t file_offset,
+    const char** error,
+    const uint8_t** snapshot_data,
+    const uint8_t** snapshot_instrs,
+    int mode);
+
 /// Unloads an ELF object loaded through Dart_LoadELF{_Fd, _Memory}.
 ///
 /// Unlike dlclose(), this does not use reference counting.
@@ -78,17 +90,16 @@ inline Dart_LoadedElf* Dart_LoadELF(const char* filename,
 
 // Shorebird variant of Dart_LoadELF: drops the separate vm snapshot pair
 // (the VM isolate is folded into the isolate group in modern AOT) and adds a
-// mode parameter. The mode value is accepted but not consulted -- the mapping
-// is always read-only.
+// mode parameter that is now honoured: kReadOnly → PROT_READ only (required on
+// iOS); any other value → PROT_READ|EXEC (upstream default).
 inline Dart_LoadedElf* Dart_LoadELF(const char* filename,
                                      uint64_t file_offset,
                                      const char** error,
                                      const uint8_t** snapshot_data,
                                      const uint8_t** snapshot_instrs,
-                                     int /*mode*/) {
-  return Dart_LoadELF(filename, file_offset, error,
-                      nullptr, nullptr,
-                      snapshot_data, snapshot_instrs);
+                                     int mode) {
+  return Dart_LoadELF_Shorebird(filename, file_offset, error,
+                                 snapshot_data, snapshot_instrs, mode);
 }
 #endif  // __cplusplus
 
