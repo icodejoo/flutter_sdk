@@ -15,6 +15,8 @@ namespace snapshot_analyzer {
 typedef struct {
   const uint8_t* snapshot_data;
   const uint8_t* snapshot_text;
+  // Byte size of the data region, or zero if unknown.
+  intptr_t snapshot_data_size = 0;
 } Dart_SnapshotAnalyzerInformation;
 
 void Dart_DumpSnapshotInformationAsJson(

@@ -1305,7 +1305,7 @@ void CollectAllCodes(
   // ⚠️ That is worth stating because the symptom pointed somewhere else for
   // three rounds. Every payload being below the base looks exactly like a wrong
   // base, and it is not: the image's start_pc is exactly
-  // info.vm_isolate_instructions. The base was always right and the enumeration
+  // info.snapshot_text. The base was always right and the enumeration
   // was always wrong.
   //
   // The entries from first_entry_with_code onwards are the ones that carry a
@@ -1797,7 +1797,12 @@ bool ShorebirdHasIdentity(const std::string& name) {
 // The order -- both data regions, then both instructions regions -- is taken
 // from their output: it begins with the vm data magic and the instructions
 // bytes appear after all of the data.
-static intptr_t DataRegionSize(const uint8_t* region) {
+// region_size: known byte count of the mapped region, or 0 if unknown.
+// When 0, the extra-block header is read unconditionally (legacy behaviour
+// required for ELF/MachO loaders that do not expose segment sizes). When > 0,
+// the read is bounds-checked; if the extra-block header would fall outside the
+// region we fall back to snap_len (no Shorebird extras assumed).
+static intptr_t DataRegionSize(const uint8_t* region, intptr_t region_size) {
   if (region == nullptr) return 0;
   const Snapshot* snapshot = Snapshot::SetupFromBuffer(region);
   if (snapshot == nullptr) return 0;
@@ -1808,14 +1813,17 @@ static intptr_t DataRegionSize(const uint8_t* region) {
   const intptr_t aligned_off =
       (snap_len + kExtraAlignment - 1) & ~(kExtraAlignment - 1);
   uint32_t extra_size = 0;
-  memmove(&extra_size, region + aligned_off, sizeof(extra_size));
+  if (region_size == 0 ||
+      aligned_off + static_cast<intptr_t>(sizeof(extra_size)) <= region_size) {
+    memmove(&extra_size, region + aligned_off, sizeof(extra_size));
+  }
   return snap_len + static_cast<intptr_t>(extra_size);
 }
 
 static intptr_t InstructionsRegionSize(const uint8_t* region) {
   if (region == nullptr) return 0;
-  Image image(region);
-  const uword start = reinterpret_cast<uword>(region);
+  TextImage image(region);
+  const uword start = image.instructions_address();
   const uword object_start = reinterpret_cast<uword>(image.object_start());
   return static_cast<intptr_t>((object_start - start) + image.object_size());
 }
@@ -1823,19 +1831,17 @@ static intptr_t InstructionsRegionSize(const uint8_t* region) {
 void Dart_DumpBlobs(const Dart_SnapshotAnalyzerInformation& info,
                     char** out,
                     intptr_t* out_len) {
-  const uint8_t* regions[4] = {
-      info.vm_snapshot_data, info.vm_isolate_data,
-      info.vm_snapshot_instructions, info.vm_isolate_instructions};
-  const intptr_t sizes[4] = {
-      DataRegionSize(regions[0]), DataRegionSize(regions[1]),
-      InstructionsRegionSize(regions[2]), InstructionsRegionSize(regions[3])};
+  const uint8_t* regions[2] = {info.snapshot_data, info.snapshot_text == nullptr ? nullptr : Auth(info.snapshot_text)};
+  const intptr_t sizes[2] = {
+      DataRegionSize(regions[0], info.snapshot_data_size),
+      InstructionsRegionSize(info.snapshot_text)};
 
   intptr_t total = 0;
-  for (intptr_t i = 0; i < 4; i++) total += sizes[i];
+  for (intptr_t i = 0; i < 2; i++) total += sizes[i];
 
   char* buffer = reinterpret_cast<char*>(malloc(total));
   intptr_t cursor = 0;
-  for (intptr_t i = 0; i < 4; i++) {
+  for (intptr_t i = 0; i < 2; i++) {
     if (sizes[i] > 0) memcpy(buffer + cursor, regions[i], sizes[i]);
     cursor += sizes[i];
   }
@@ -2215,10 +2221,10 @@ void Dart_DumpSnapshotInformationShorebirdAsJson(
   
   // snapshot_data section
   js.OpenObject("snapshot_data");
-  js.PrintfProperty("vm_data", "%p", info.vm_snapshot_data);
-  js.PrintfProperty("vm_instructions", "%p", info.vm_snapshot_instructions);
-  js.PrintfProperty("isolate_data", "%p", info.vm_isolate_data);
-  js.PrintfProperty("isolate_instructions", "%p", info.vm_isolate_instructions);
+  js.PrintfProperty("vm_data", "%p", static_cast<const void*>(nullptr));
+  js.PrintfProperty("vm_instructions", "%p", static_cast<const void*>(nullptr));
+  js.PrintfProperty("isolate_data", "%p", info.snapshot_data);
+  js.PrintfProperty("isolate_instructions", "%p", info.snapshot_text);
   js.CloseObject();
   
   // One scan up front, because the callee edges need every entry's targets

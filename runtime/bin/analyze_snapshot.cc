@@ -282,6 +282,8 @@ int RunAnalyzer(int argc, char** argv) {
     return kErrorExitCode;
   }
   app_snapshot->SetBuffers(&snapshot_data, &snapshot_text);
+  intptr_t snapshot_data_size = 0;
+  app_snapshot->SetDataSizes(&snapshot_data_size);
 
   // Begin initialization
   Dart_InitializeParams init_params = {};
@@ -319,7 +321,7 @@ int RunAnalyzer(int argc, char** argv) {
   }
 
   dart::snapshot_analyzer::Dart_SnapshotAnalyzerInformation info = {
-      snapshot_data, snapshot_text};
+      snapshot_data, snapshot_text, snapshot_data_size};
 
   char* out = nullptr;
   intptr_t out_len = 0;

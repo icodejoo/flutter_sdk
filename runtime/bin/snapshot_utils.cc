@@ -52,7 +52,7 @@ class DummySnapshot : public AppSnapshot {
   ~DummySnapshot() {}
 
   void SetBuffers(const uint8_t** snapshot_data_buffer,
-                  const uint8_t** snapshot_text_buffer) {
+                  const uint8_t** snapshot_text_buffer) override {
     UNREACHABLE();
   }
 
@@ -71,7 +71,7 @@ class MappedAppSnapshot : public AppSnapshot {
     delete text_mapping_;
   }
 
-  void SetBuffers(const uint8_t** data_buffer, const uint8_t** text_buffer) {
+  void SetBuffers(const uint8_t** data_buffer, const uint8_t** text_buffer) override {
     if (data_mapping_ != nullptr) {
       *data_buffer = reinterpret_cast<const uint8_t*>(data_mapping_->address());
     }
@@ -83,6 +83,10 @@ class MappedAppSnapshot : public AppSnapshot {
 #endif
       *text_buffer = addr;
     }
+  }
+
+  void SetDataSizes(intptr_t* data_size) override {
+    *data_size = data_mapping_ != nullptr ? data_mapping_->size() : 0;
   }
 
  private:
@@ -170,7 +174,7 @@ class DylibAppSnapshot : public AppSnapshot {
 
   ~DylibAppSnapshot() { Utils::UnloadDynamicLibrary(library_); }
 
-  void SetBuffers(const uint8_t** data_buffer, const uint8_t** text_buffer) {
+  void SetBuffers(const uint8_t** data_buffer, const uint8_t** text_buffer) override {
     *data_buffer = snapshot_data_;
     *text_buffer = snapshot_text_;
   }
@@ -255,7 +259,7 @@ class ElfAppSnapshot : public AppSnapshot {
 
   virtual ~ElfAppSnapshot() { Dart_UnloadELF(elf_); }
 
-  void SetBuffers(const uint8_t** data_buffer, const uint8_t** text_buffer) {
+  void SetBuffers(const uint8_t** data_buffer, const uint8_t** text_buffer) override {
     *data_buffer = snapshot_data_;
     *text_buffer = snapshot_text_;
   }
@@ -324,7 +328,7 @@ class MachODylibAppSnapshot : public AppSnapshot {
 
   virtual ~MachODylibAppSnapshot() { Dart_UnloadMachODylib(macho_); }
 
-  void SetBuffers(const uint8_t** data_buffer, const uint8_t** text_buffer) {
+  void SetBuffers(const uint8_t** data_buffer, const uint8_t** text_buffer) override {
     *data_buffer = snapshot_data_;
     *text_buffer = snapshot_text_;
   }

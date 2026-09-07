@@ -7286,14 +7286,22 @@ DART_EXPORT bool Dart_ShorebirdLoadVmcode(const char* vmcode_path) {
   // Only an overflow guard; LinkOracle applies the real limit.
   if (static_cast<size_t>(n_entries) > (SIZE_MAX - 4) / 8) { fclose(f); return false; }
 
-  const size_t header_size = 4 + static_cast<size_t>(n_entries) * 8;
-  std::unique_ptr<uint8_t[]> header(new uint8_t[header_size]);
+  const size_t table_size = 4 + static_cast<size_t>(n_entries) * 8;
+  // ReadHeaderSize page-aligns the table and then requires that the ELF start
+  // offset falls strictly inside the buffer (header_size < size). Read enough
+  // to satisfy that: the padded header plus four bytes of what follows it.
+  // kSnapshotAlignment must match the constant in shorebird.cc.
+  static constexpr size_t kSnapshotAlignment = 16384;
+  const size_t pages = (table_size + kSnapshotAlignment - 1) / kSnapshotAlignment;
+  const size_t read_size = (pages == 0 ? 1 : pages) * kSnapshotAlignment + 4;
+  std::unique_ptr<uint8_t[]> header(new uint8_t[read_size]);
   rewind(f);
-  const bool header_read = fread(header.get(), 1, header_size, f) == header_size;
+  const size_t bytes_read = fread(header.get(), 1, read_size, f);
   fclose(f);
-  if (!header_read) return false;
+  // Need at least the declared table; the rest is padding + ELF bytes.
+  if (bytes_read < table_size) return false;
 
-  if (Shorebird_ReadLinkHeader(header.get(), header_size) == 0) return false;
+  if (Shorebird_ReadLinkHeader(header.get(), bytes_read) == 0) return false;
 
   // Store the vmcode path; the Simulator will read and apply it lazily
   // when the first isolate creates its Simulator via Simulator::Current().
