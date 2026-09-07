@@ -66,6 +66,11 @@ DART_EXPORT Dart_LoadedElf* Dart_LoadELF_Shorebird(
 /// each time it is called, and the results must be unloaded separately.
 DART_EXPORT void Dart_UnloadELF(Dart_LoadedElf* loaded);
 
+/// The VM slot is zero. The isolate slot holds the snapshot data symbol size.
+DART_EXPORT void Dart_GetELFDataSizes(Dart_LoadedElf* loaded,
+                                      intptr_t* vm_data_size,
+                                      intptr_t* isolate_data_size);
+
 #ifdef __cplusplus
 namespace dart {
 namespace bin {
@@ -75,18 +80,6 @@ namespace bin {
 constexpr int kReadOnly = 0;
 }  // namespace bin
 }  // namespace dart
-
-// Flutter embedder compat: older Flutter engines call Dart_LoadELF with only
-// 5 args (no separate vm_snapshot pair). Maps to the isolate-only slots.
-inline Dart_LoadedElf* Dart_LoadELF(const char* filename,
-                                     uint64_t file_offset,
-                                     const char** error,
-                                     const uint8_t** vm_isolate_data,
-                                     const uint8_t** vm_isolate_instrs) {
-  return Dart_LoadELF(filename, file_offset, error,
-                      nullptr, nullptr,
-                      vm_isolate_data, vm_isolate_instrs);
-}
 
 // Shorebird variant of Dart_LoadELF: drops the separate vm snapshot pair
 // (the VM isolate is folded into the isolate group in modern AOT) and adds a

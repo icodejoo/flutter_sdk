@@ -255,7 +255,10 @@ class ElfAppSnapshot : public AppSnapshot {
       : AppSnapshot{DartUtils::kAotELFMagicNumber},
         elf_(elf),
         snapshot_data_(snapshot_data),
-        snapshot_text_(snapshot_text) {}
+        snapshot_text_(snapshot_text) {
+    intptr_t vm_size = 0;
+    Dart_GetELFDataSizes(elf_, &vm_size, &data_size_);
+  }
 
   virtual ~ElfAppSnapshot() { Dart_UnloadELF(elf_); }
 
@@ -264,10 +267,13 @@ class ElfAppSnapshot : public AppSnapshot {
     *text_buffer = snapshot_text_;
   }
 
+  void SetDataSizes(intptr_t* data_size) override { *data_size = data_size_; }
+
  private:
   Dart_LoadedElf* elf_;
   const uint8_t* snapshot_data_;
   const uint8_t* snapshot_text_;
+  intptr_t data_size_ = 0;
 };
 
 static AppSnapshot* TryReadAppSnapshotElf(const char* script_name,
