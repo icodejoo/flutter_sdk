@@ -1438,6 +1438,17 @@ void FfiCallInstr::EmitNativeCode(FlowGraphCompiler* compiler) {
       ASSERT(branch == R9);
     }
 #endif
+#if defined(DART_INCLUDE_SIMULATOR)
+    {
+      compiler::Label not_simulating;
+      __ ldr(temp1,
+             compiler::Address(THR, dart::Thread::is_simulating_offset()),
+             compiler::kEightBytes);
+      __ cbz(&not_simulating, temp1, compiler::kEightBytes);
+      __ brk(Instr::kCallFFIOnCPUCode);
+      __ Bind(&not_simulating);
+    }
+#endif
     __ CallCFunction(branch);
 
     // Restore the Dart stack pointer.
@@ -1728,6 +1739,17 @@ void LeafRuntimeCallInstr::EmitNativeCode(FlowGraphCompiler* compiler) {
   const Register target_address = locs()->in(TargetAddressIndex()).reg();
   __ str(target_address,
          compiler::Address(THR, compiler::target::Thread::vm_tag_offset()));
+#if defined(DART_INCLUDE_SIMULATOR)
+  {
+    compiler::Label not_simulating;
+    __ ldr(temp0,
+           compiler::Address(THR, dart::Thread::is_simulating_offset()),
+           compiler::kEightBytes);
+    __ cbz(&not_simulating, temp0, compiler::kEightBytes);
+    __ brk(Instr::kCallFFIOnCPUCode);
+    __ Bind(&not_simulating);
+  }
+#endif
   __ CallCFunction(target_address);
   __ LoadImmediate(temp0, VMTag::kDartTagId);
   __ str(temp0,

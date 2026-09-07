@@ -55,8 +55,19 @@ void StubCodeCompiler::EnsureIsNewOrRemembered() {
                         /*preserve_registers=*/false);
     // R0 already loaded.
     __ mov(R1, THR);
+#if defined(DART_INCLUDE_SIMULATOR)
+    // Thread::is_simulating_ cannot be read through target::Thread, because
+    // runtime_offsets_extracted.h is a checked-in table that does not include
+    // this field. Use dart::Thread::is_simulating_offset() directly (accessible
+    // here because il.h was included before SHOULD_NOT_INCLUDE_RUNTIME).
+    rt.Call(kEnsureRememberedAndMarkingDeferredRuntimeEntry,
+            /*argument_count=*/2,
+            dart::Thread::is_simulating_offset(),
+            Instr::kCallLeafRuntimeOnCPUCode);
+#else
     rt.Call(kEnsureRememberedAndMarkingDeferredRuntimeEntry,
             /*argument_count=*/2);
+#endif
   }
 
   __ Bind(&done);

@@ -2095,6 +2095,37 @@ void LeafRuntimeScope::Call(const RuntimeEntry& entry,
   __ SetupCSPFromThread(THR);
 }
 
+void LeafRuntimeScope::Call(const RuntimeEntry& entry,
+                            intptr_t argument_count,
+                            intptr_t sim_guard_thread_offset,
+                            intptr_t sim_guard_brk_code) {
+  ASSERT(argument_count == entry.argument_count());
+  __ mov(CSP, SP);
+  __ ldr(TMP, compiler::Address(THR, entry.OffsetFromThread()));
+  __ str(TMP, compiler::Address(THR, target::Thread::vm_tag_offset()));
+#if defined(DART_INCLUDE_SIMULATOR)
+  // Sim guard: if running in simulator mode, break to the real CPU before
+  // executing the leaf runtime. TMP (X16) holds the entry point; TMP2 (X17)
+  // is used for the is_simulating probe so we do not clobber TMP.
+  {
+    compiler::Label not_simulating;
+    __ ldr(TMP2, compiler::Address(THR, sim_guard_thread_offset),
+           compiler::kEightBytes);
+    __ cbz(&not_simulating, TMP2, compiler::kEightBytes);
+    __ brk(sim_guard_brk_code);
+    __ Bind(&not_simulating);
+  }
+#else
+  (void)sim_guard_thread_offset;
+  (void)sim_guard_brk_code;
+#endif
+  __ Comment("Leaf runtime call: %s", entry.name());
+  __ CallCFunction(TMP);
+  __ LoadImmediate(TMP, VMTag::kDartTagId);
+  __ str(TMP, compiler::Address(THR, target::Thread::vm_tag_offset()));
+  __ SetupCSPFromThread(THR);
+}
+
 LeafRuntimeScope::~LeafRuntimeScope() {
   if (preserve_registers_) {
     // SP might have been modified to reserve space for arguments
