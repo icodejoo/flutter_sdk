@@ -285,6 +285,9 @@ int RunAnalyzer(int argc, char** argv) {
   }
   app_snapshot->SetBuffers(&vm_snapshot_data, &vm_snapshot_instructions,
                            &vm_isolate_data, &vm_isolate_instructions);
+  intptr_t vm_snapshot_data_size = 0;
+  intptr_t vm_isolate_data_size = 0;
+  app_snapshot->SetDataSizes(&vm_snapshot_data_size, &vm_isolate_data_size);
 
   // Begin initialization
   Dart_InitializeParams init_params = {};
@@ -325,7 +328,7 @@ int RunAnalyzer(int argc, char** argv) {
 
   dart::snapshot_analyzer::Dart_SnapshotAnalyzerInformation info = {
       vm_snapshot_data, vm_snapshot_instructions, vm_isolate_data,
-      vm_isolate_instructions};
+      vm_isolate_instructions, vm_snapshot_data_size, vm_isolate_data_size};
 
   char* out = nullptr;
   intptr_t out_len = 0;

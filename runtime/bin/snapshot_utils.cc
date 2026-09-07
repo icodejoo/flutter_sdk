@@ -54,7 +54,7 @@ class DummySnapshot : public AppSnapshot {
   void SetBuffers(const uint8_t** vm_data_buffer,
                   const uint8_t** vm_instructions_buffer,
                   const uint8_t** isolate_data_buffer,
-                  const uint8_t** isolate_instructions_buffer) {
+                  const uint8_t** isolate_instructions_buffer) override {
     UNREACHABLE();
   }
 
@@ -83,7 +83,7 @@ class MappedAppSnapshot : public AppSnapshot {
   void SetBuffers(const uint8_t** vm_data_buffer,
                   const uint8_t** vm_instructions_buffer,
                   const uint8_t** isolate_data_buffer,
-                  const uint8_t** isolate_instructions_buffer) {
+                  const uint8_t** isolate_instructions_buffer) override {
     if (vm_data_mapping_ != nullptr) {
       *vm_data_buffer =
           reinterpret_cast<const uint8_t*>(vm_data_mapping_->address());
@@ -100,6 +100,14 @@ class MappedAppSnapshot : public AppSnapshot {
       *isolate_instructions_buffer = reinterpret_cast<const uint8_t*>(
           isolate_instructions_mapping_->address());
     }
+  }
+
+  void SetDataSizes(intptr_t* vm_data_size,
+                    intptr_t* isolate_data_size) override {
+    *vm_data_size =
+        vm_data_mapping_ != nullptr ? vm_data_mapping_->size() : 0;
+    *isolate_data_size =
+        isolate_data_mapping_ != nullptr ? isolate_data_mapping_->size() : 0;
   }
 
  private:
@@ -196,7 +204,7 @@ class DylibAppSnapshot : public AppSnapshot {
   void SetBuffers(const uint8_t** vm_data_buffer,
                   const uint8_t** vm_instructions_buffer,
                   const uint8_t** isolate_data_buffer,
-                  const uint8_t** isolate_instructions_buffer) {
+                  const uint8_t** isolate_instructions_buffer) override {
     *vm_data_buffer = vm_snapshot_data_;
     *vm_instructions_buffer = vm_snapshot_instructions_;
     *isolate_data_buffer = isolate_snapshot_data_;
@@ -303,7 +311,7 @@ class ElfAppSnapshot : public AppSnapshot {
   void SetBuffers(const uint8_t** vm_data_buffer,
                   const uint8_t** vm_instructions_buffer,
                   const uint8_t** isolate_data_buffer,
-                  const uint8_t** isolate_instructions_buffer) {
+                  const uint8_t** isolate_instructions_buffer) override {
     *vm_data_buffer = vm_snapshot_data_;
     *vm_instructions_buffer = vm_snapshot_instructions_;
     *isolate_data_buffer = isolate_snapshot_data_;
@@ -388,7 +396,7 @@ class MachODylibAppSnapshot : public AppSnapshot {
   void SetBuffers(const uint8_t** vm_data_buffer,
                   const uint8_t** vm_instructions_buffer,
                   const uint8_t** isolate_data_buffer,
-                  const uint8_t** isolate_instructions_buffer) {
+                  const uint8_t** isolate_instructions_buffer) override {
     *vm_data_buffer = vm_snapshot_data_;
     *vm_instructions_buffer = vm_snapshot_instructions_;
     *isolate_data_buffer = isolate_snapshot_data_;

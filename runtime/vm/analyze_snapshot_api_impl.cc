@@ -1808,7 +1808,12 @@ bool ShorebirdHasIdentity(const std::string& name) {
 // The order -- both data regions, then both instructions regions -- is taken
 // from their output: it begins with the vm data magic and the instructions
 // bytes appear after all of the data.
-static intptr_t DataRegionSize(const uint8_t* region) {
+// region_size: known byte count of the mapped region, or 0 if unknown.
+// When 0, the extra-block header is read unconditionally (legacy behaviour
+// required for ELF/MachO loaders that do not expose segment sizes). When > 0,
+// the read is bounds-checked; if the extra-block header would fall outside the
+// region we fall back to snap_len (no Shorebird extras assumed).
+static intptr_t DataRegionSize(const uint8_t* region, intptr_t region_size) {
   if (region == nullptr) return 0;
   const Snapshot* snapshot = Snapshot::SetupFromBuffer(region);
   if (snapshot == nullptr) return 0;
@@ -1819,7 +1824,10 @@ static intptr_t DataRegionSize(const uint8_t* region) {
   const intptr_t aligned_off =
       (snap_len + kExtraAlignment - 1) & ~(kExtraAlignment - 1);
   uint32_t extra_size = 0;
-  memmove(&extra_size, region + aligned_off, sizeof(extra_size));
+  if (region_size == 0 ||
+      aligned_off + static_cast<intptr_t>(sizeof(extra_size)) <= region_size) {
+    memmove(&extra_size, region + aligned_off, sizeof(extra_size));
+  }
   return snap_len + static_cast<intptr_t>(extra_size);
 }
 
@@ -1838,7 +1846,8 @@ void Dart_DumpBlobs(const Dart_SnapshotAnalyzerInformation& info,
       info.vm_snapshot_data, info.vm_isolate_data,
       info.vm_snapshot_instructions, info.vm_isolate_instructions};
   const intptr_t sizes[4] = {
-      DataRegionSize(regions[0]), DataRegionSize(regions[1]),
+      DataRegionSize(regions[0], info.vm_snapshot_data_size),
+      DataRegionSize(regions[1], info.vm_isolate_data_size),
       InstructionsRegionSize(regions[2]), InstructionsRegionSize(regions[3])};
 
   intptr_t total = 0;

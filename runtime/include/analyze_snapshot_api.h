@@ -17,6 +17,11 @@ typedef struct {
   const uint8_t* vm_snapshot_instructions;
   const uint8_t* vm_isolate_data;
   const uint8_t* vm_isolate_instructions;
+  // Byte sizes of the data regions. 0 means unknown: DataRegionSize falls back
+  // to the legacy unchecked read (needed for ELF/MachO loaders that do not
+  // expose segment sizes). Set via AppSnapshot::SetDataSizes when available.
+  intptr_t vm_snapshot_data_size;
+  intptr_t vm_isolate_data_size;
 } Dart_SnapshotAnalyzerInformation;
 
 void Dart_DumpSnapshotInformationAsJson(
