@@ -4263,6 +4263,11 @@ void StubCodeCompiler::GenerateJumpToFrameStub() {
   __ ret(CALLEE_SAVED_TEMP);  // Jump to continuation point.
 }
 
+void StubCodeCompiler::GenerateGetCStackPointerStub() {
+  __ mov(R0, CSP);
+  __ Ret();
+}
+
 // Run an exception handler.  Execution comes from JumpToFrame
 // stub or from the simulator.
 //

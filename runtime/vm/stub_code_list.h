@@ -30,6 +30,7 @@ namespace dart {
 // isolates running in this dart process.
 #define VM_STUB_CODE_LIST(V)                                                   \
   V(JumpToFrame)                                                               \
+  V(GetCStackPointer)                                                          \
   V(RunExceptionHandler)                                                       \
   V(RunExceptionHandlerUnbox)                                                  \
   V(DeoptForRewind)                                                            \
