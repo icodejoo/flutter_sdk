@@ -1401,6 +1401,17 @@ class LeafRuntimeScope : public ValueObject {
   // tag.
   void Call(const RuntimeEntry& entry, intptr_t argument_count);
 
+  // Like Call(), but emits a simulator guard (ldr/cbz/brk) between the vm_tag
+  // store and the blr. Only emits the guard when DART_INCLUDE_SIMULATOR is
+  // defined. [sim_guard_thread_offset] is the byte offset of
+  // Thread::is_simulating_ from the Thread base. [sim_guard_brk_code] is the
+  // BRK immediate (e.g. Instr::kCallLeafRuntimeOnCPUCode). The caller must
+  // supply the offset because assembler_arm64.cc cannot include thread.h.
+  void Call(const RuntimeEntry& entry,
+            intptr_t argument_count,
+            intptr_t sim_guard_thread_offset,
+            intptr_t sim_guard_brk_code);
+
  private:
   Assembler* const assembler_;
   const bool preserve_registers_;
