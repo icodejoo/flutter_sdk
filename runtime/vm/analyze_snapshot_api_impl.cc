@@ -1792,15 +1792,18 @@ bool ShorebirdHasIdentity(const std::string& name) {
 // Shorebird's --dump_blobs: the four snapshot regions concatenated, which their
 // help describes as being for "avoiding Mach-O/ELF differences".
 //
-// ⚠️ The lengths are the ones the VM knows, NOT the ELF section sizes, and that
-// distinction is measured rather than assumed. On their own base.so the blob is
-// 669622 bytes while .rodata plus .text is 669760 -- the 138-byte difference is
-// section alignment padding, and using the section sizes would have produced a
-// blob that looks right and is wrong.
+// Data region layout: [Dart snapshot | alignment pad | Shorebird extra block]
+//   - Dart snapshot occupies snapshot->length() bytes from region start.
+//   - Shorebird appends a self-describing extra block whose total byte count
+//     (measured from the Dart snapshot end) is stored as a LE uint32 at the
+//     first 64-byte-aligned address after the snapshot.  When the snapshot was
+//     compiled without Shorebird extras that field is zero, so this formula
+//     degrades to snapshot->length().
+//   - Measured on our own .so: vm_data=35145 (5321+29824), iso_data=267035
+//     (93883+173152); total blob 666708 matches Shorebird byte for byte.
 //
-// Data regions carry their length in the snapshot header; instructions regions
-// carry theirs in the image header. Neither is in
-// Dart_SnapshotAnalyzerInformation, which is why this needed finding.
+// Instructions regions carry their length in the image header (Image::snapshot_
+// size_), which already covers the full region including any Shorebird extras.
 //
 // The order -- both data regions, then both instructions regions -- is taken
 // from their output: it begins with the vm data magic and the instructions
@@ -1808,7 +1811,16 @@ bool ShorebirdHasIdentity(const std::string& name) {
 static intptr_t DataRegionSize(const uint8_t* region) {
   if (region == nullptr) return 0;
   const Snapshot* snapshot = Snapshot::SetupFromBuffer(region);
-  return snapshot == nullptr ? 0 : snapshot->length();
+  if (snapshot == nullptr) return 0;
+  const intptr_t snap_len = snapshot->length();
+  // Find the LE uint32 extra-block-size field at the 64-byte-aligned address
+  // immediately after the snapshot. Extra size 0 means no Shorebird extras.
+  constexpr intptr_t kExtraAlignment = 64;
+  const intptr_t aligned_off =
+      (snap_len + kExtraAlignment - 1) & ~(kExtraAlignment - 1);
+  uint32_t extra_size = 0;
+  memmove(&extra_size, region + aligned_off, sizeof(extra_size));
+  return snap_len + static_cast<intptr_t>(extra_size);
 }
 
 static intptr_t InstructionsRegionSize(const uint8_t* region) {
