@@ -304,7 +304,9 @@ class ElfAppSnapshot : public AppSnapshot {
         vm_snapshot_data_(vm_snapshot_data),
         vm_snapshot_instructions_(vm_snapshot_instructions),
         isolate_snapshot_data_(isolate_snapshot_data),
-        isolate_snapshot_instructions_(isolate_snapshot_instructions) {}
+        isolate_snapshot_instructions_(isolate_snapshot_instructions) {
+    Dart_GetELFDataSizes(elf_, &vm_data_size_, &isolate_data_size_);
+  }
 
   virtual ~ElfAppSnapshot() { Dart_UnloadELF(elf_); }
 
@@ -318,12 +320,20 @@ class ElfAppSnapshot : public AppSnapshot {
     *isolate_instructions_buffer = isolate_snapshot_instructions_;
   }
 
+  void SetDataSizes(intptr_t* vm_data_size,
+                    intptr_t* isolate_data_size) override {
+    *vm_data_size = vm_data_size_;
+    *isolate_data_size = isolate_data_size_;
+  }
+
  private:
   Dart_LoadedElf* elf_;
   const uint8_t* vm_snapshot_data_;
   const uint8_t* vm_snapshot_instructions_;
   const uint8_t* isolate_snapshot_data_;
   const uint8_t* isolate_snapshot_instructions_;
+  intptr_t vm_data_size_ = 0;
+  intptr_t isolate_data_size_ = 0;
 };
 
 static AppSnapshot* TryReadAppSnapshotElf(const char* script_name,

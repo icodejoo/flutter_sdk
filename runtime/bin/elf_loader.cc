@@ -62,6 +62,9 @@ class LoadedElf {
 
   const char* error() { return error_; }
 
+  uword vm_data_size() const { return vm_data_size_; }
+  uword isolate_data_size() const { return isolate_data_size_; }
+
  private:
   bool ReadHeader();
   bool ReadProgramTable();
@@ -94,6 +97,10 @@ class LoadedElf {
 
   // Initialized by LoadSegments().
   std::unique_ptr<VirtualMemory> base_;
+
+  // Sizes of the vm/isolate snapshot data symbols; set by ResolveSymbols().
+  uword vm_data_size_ = 0;
+  uword isolate_data_size_ = 0;
 
   // Initialized by ReadSectionTable().
   std::unique_ptr<MappedMemory> section_table_mapping_;
@@ -382,10 +389,12 @@ bool LoadedElf::ResolveSymbols(const uint8_t** vm_data,
 
     if (strcmp(name, kVmSnapshotDataAsmSymbol) == 0) {
       output = vm_data;
+      vm_data_size_ = sym.size;
     } else if (strcmp(name, kVmSnapshotInstructionsAsmSymbol) == 0) {
       output = vm_instrs;
     } else if (strcmp(name, kIsolateSnapshotDataAsmSymbol) == 0) {
       output = isolate_data;
+      isolate_data_size_ = sym.size;
     } else if (strcmp(name, kIsolateSnapshotInstructionsAsmSymbol) == 0) {
       output = isolate_instrs;
     }
@@ -536,4 +545,12 @@ DART_EXPORT Dart_LoadedElf* Dart_LoadELF_Shorebird(
 
 DART_EXPORT void Dart_UnloadELF(Dart_LoadedElf* loaded) {
   delete reinterpret_cast<LoadedElf*>(loaded);
+}
+
+DART_EXPORT void Dart_GetELFDataSizes(Dart_LoadedElf* loaded,
+                                      intptr_t* vm_data_size,
+                                      intptr_t* isolate_data_size) {
+  const LoadedElf* elf = reinterpret_cast<const LoadedElf*>(loaded);
+  *vm_data_size = static_cast<intptr_t>(elf->vm_data_size());
+  *isolate_data_size = static_cast<intptr_t>(elf->isolate_data_size());
 }

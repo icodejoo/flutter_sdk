@@ -74,6 +74,13 @@ DART_EXPORT Dart_LoadedElf* Dart_LoadELF_Shorebird(
 /// each time it is called, and the results must be unloaded separately.
 DART_EXPORT void Dart_UnloadELF(Dart_LoadedElf* loaded);
 
+/// Returns the byte sizes of the vm and isolate snapshot data symbols as
+/// recorded in the ELF dynamic symbol table. Both are 0 if ResolveSymbols was
+/// not called with non-null data output parameters (e.g. isolate-only ELF).
+DART_EXPORT void Dart_GetELFDataSizes(Dart_LoadedElf* loaded,
+                                      intptr_t* vm_data_size,
+                                      intptr_t* isolate_data_size);
+
 #ifdef __cplusplus
 namespace dart {
 namespace bin {

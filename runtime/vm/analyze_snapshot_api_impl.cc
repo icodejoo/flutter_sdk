@@ -1808,11 +1808,9 @@ bool ShorebirdHasIdentity(const std::string& name) {
 // The order -- both data regions, then both instructions regions -- is taken
 // from their output: it begins with the vm data magic and the instructions
 // bytes appear after all of the data.
-// region_size: known byte count of the mapped region, or 0 if unknown.
-// When 0, the extra-block header is read unconditionally (legacy behaviour
-// required for ELF/MachO loaders that do not expose segment sizes). When > 0,
-// the read is bounds-checked; if the extra-block header would fall outside the
-// region we fall back to snap_len (no Shorebird extras assumed).
+// region_size: byte count of the mapped region as reported by the loader.
+// The extra-block header is only read when it falls within the region;
+// otherwise (no Shorebird extras) we fall back to snap_len.
 static intptr_t DataRegionSize(const uint8_t* region, intptr_t region_size) {
   if (region == nullptr) return 0;
   const Snapshot* snapshot = Snapshot::SetupFromBuffer(region);
@@ -1824,8 +1822,7 @@ static intptr_t DataRegionSize(const uint8_t* region, intptr_t region_size) {
   const intptr_t aligned_off =
       (snap_len + kExtraAlignment - 1) & ~(kExtraAlignment - 1);
   uint32_t extra_size = 0;
-  if (region_size == 0 ||
-      aligned_off + static_cast<intptr_t>(sizeof(extra_size)) <= region_size) {
+  if (aligned_off + static_cast<intptr_t>(sizeof(extra_size)) <= region_size) {
     memmove(&extra_size, region + aligned_off, sizeof(extra_size));
   }
   return snap_len + static_cast<intptr_t>(extra_size);
