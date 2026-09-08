@@ -2258,7 +2258,13 @@ void StubCodeCompiler::GenerateSuspendStub(
     __ MoveRegister(CallingConventions::ArgumentRegisters[0], kSuspendState);
     __ MoveRegister(CallingConventions::ArgumentRegisters[1], THR);
 #endif
+#if defined(DART_INCLUDE_SIMULATOR) && defined(TARGET_ARCH_ARM64)
+    rt.Call(kEnsureRememberedAndMarkingDeferredRuntimeEntry, 2,
+            dart::Thread::is_simulating_offset(),
+            Instr::kCallLeafRuntimeOnCPUCode);
+#else
     rt.Call(kEnsureRememberedAndMarkingDeferredRuntimeEntry, 2);
+#endif
   }
   if (!call_suspend_function) {
     __ PopRegister(kArgument);
