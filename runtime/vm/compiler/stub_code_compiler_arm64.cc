@@ -3099,7 +3099,13 @@ static void GenerateWriteBarrierStubHelper(Assembler* assembler, bool cards) {
                             /*frame_size=*/0,
                             /*preserve_registers=*/true);
         __ mov(R0, THR);
+#if defined(DART_INCLUDE_SIMULATOR)
+        rt.Call(entry, /*argument_count=*/1,
+                dart::Thread::is_simulating_offset(),
+                Instr::kCallLeafRuntimeOnCPUCode);
+#else
         rt.Call(entry, /*argument_count=*/1);
+#endif
       }
     };
 
@@ -3182,7 +3188,13 @@ static void GenerateWriteBarrierStubHelper(Assembler* assembler, bool cards) {
                           /*frame_size=*/0,
                           /*preserve_registers=*/true);
       __ mov(R0, THR);
+#if defined(DART_INCLUDE_SIMULATOR)
+      rt.Call(kStoreBufferBlockProcessRuntimeEntry, /*argument_count=*/1,
+              dart::Thread::is_simulating_offset(),
+              Instr::kCallLeafRuntimeOnCPUCode);
+#else
       rt.Call(kStoreBufferBlockProcessRuntimeEntry, /*argument_count=*/1);
+#endif
     }
 
     __ Bind(&done);
