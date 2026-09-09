@@ -1328,9 +1328,29 @@ void NativeCallInstr::EmitNativeCode(FlowGraphCompiler* compiler) {
                      link_lazily() ? ObjectPool::Patchability::kPatchable
                                    : ObjectPool::Patchability::kNotPatchable);
   if (link_lazily()) {
-    compiler->GeneratePatchableCall(
-        source(), *stub, UntaggedPcDescriptors::kOther, locs(),
-        compiler::ObjectPoolBuilderEntry::kResetToBootstrapNative);
+    if (FLAG_precompiled_mode) {
+      // Shorebird shape A: dispatch via thread field instead of Code* stub.
+      // Emits: ldr x16,[PP,#slot]; nop; nop; asr x16,x16,#1; ldr x30,[THR,x16]; blr x30
+      // Pool slot stores SmiTag(bootstrap_native_wrapper_entry_point_offset)
+      // so the untagged value is directly usable as a THR base-register offset.
+      const intptr_t thr_off =
+          compiler::target::Thread::bootstrap_native_wrapper_entry_point_offset();
+      const intptr_t idx = __ object_pool_builder().AddImmediate(
+          static_cast<uword>(thr_off * 2));  // Smi-tagged thread offset
+      __ LoadWordFromPoolIndex(R16, idx);    // ldr x16,[PP,#s] + nop;nop in precompiled mode
+      __ AsrImmediate(R16, R16, 1);          // asr x16,x16,#1  (untag Smi)
+      CLOBBERS_LR({
+        __ ldr(LR, compiler::Address(THR, R16));  // ldr x30,[x26,x16]
+        __ blr(LR);                               // blr x30
+      });
+      compiler->EmitCallsiteMetadata(
+          source(), DeoptId::kNone, UntaggedPcDescriptors::kOther, locs(),
+          nullptr);
+    } else {
+      compiler->GeneratePatchableCall(
+          source(), *stub, UntaggedPcDescriptors::kOther, locs(),
+          compiler::ObjectPoolBuilderEntry::kResetToBootstrapNative);
+    }
   } else {
     // We can never lazy-deopt here because natives are never optimized.
     ASSERT(!compiler->is_optimizing());
