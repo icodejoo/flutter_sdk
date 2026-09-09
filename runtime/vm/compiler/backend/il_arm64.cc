@@ -1335,8 +1335,11 @@ void NativeCallInstr::EmitNativeCode(FlowGraphCompiler* compiler) {
       // so the untagged value is directly usable as a THR base-register offset.
       const intptr_t thr_off =
           compiler::target::Thread::bootstrap_native_wrapper_entry_point_offset();
-      const intptr_t idx = __ object_pool_builder().AddImmediate(
-          static_cast<uword>(thr_off * 2));  // Smi-tagged thread offset
+      // Store SmiTag(thr_off) as kTaggedObject so the pool entry type matches
+      // Shorebird's encoding (Smi stored as tagged object, not raw immediate).
+      // At runtime: ldr x16 loads thr_off*2; asr x16,x16,#1 untags to thr_off.
+      const Smi& thr_off_smi = Smi::ZoneHandle(Smi::New(thr_off));
+      const intptr_t idx = __ object_pool_builder().AddObject(thr_off_smi);
       __ LoadWordFromPoolIndex(R16, idx);    // ldr x16,[PP,#s] + nop;nop in precompiled mode
       __ AsrImmediate(R16, R16, 1);          // asr x16,x16,#1  (untag Smi)
       CLOBBERS_LR({
