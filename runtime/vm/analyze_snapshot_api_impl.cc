@@ -1040,6 +1040,19 @@ static constexpr intptr_t kNoSelector = -1;
 #define F66_DECODE_DISPATCH_IMMEDIATES 1
 #endif
 
+// NC3 for F66. Our subgraph_selectors list is deduplicated per function; theirs
+// is not obviously so (theirs holds 32262 element slots to our 9870). As long
+// as this dedup is on, "ours is a sub-multiset of theirs" on this field is a
+// property of the dedup, not evidence that the decoded selector VALUES are
+// right at non-depth-0 sites -- the ordered-equality evidence for the values
+// covers self_selectors (depth 0) only. Set to 0 to emit every dispatch
+// selector occurrence in subgraph order and ask whether our undeduped list
+// reproduces theirs as a MULTISET. Driven by
+// spikes/shorebird_linkinfo_oracle/nc3_f66_dedup_multiset.sh.
+#ifndef F66_SUBGRAPH_SELECTOR_DEDUP
+#define F66_SUBGRAPH_SELECTOR_DEDUP 1
+#endif
+
 // `add lr, x0, x17` makes the row index (origin + x17), so whatever was
 // materialised into IP1 is a selector offset from kOriginElement, exactly like
 // the #imm12 of the add/sub head below.
@@ -1671,7 +1684,9 @@ ShorebirdClassifiedHashes ShorebirdSelfAndOpHashes(
     std::vector<intptr_t> subgraph_field;
     std::set<intptr_t> field_subgraph_seen;
     std::vector<intptr_t> self_selectors, subgraph_selectors;
+#if F66_SUBGRAPH_SELECTOR_DEDUP
     std::set<intptr_t> selector_subgraph_seen;
+#endif
 
     push(&op_stream, kEntryCodeName,
          Utils::StringHash(codes[root].name.c_str(),
@@ -1708,9 +1723,13 @@ ShorebirdClassifiedHashes ShorebirdSelfAndOpHashes(
           kind = kEntryDispatchTableCall;
           value = 1;
           if (step.value != kNoSelector) {
+#if F66_SUBGRAPH_SELECTOR_DEDUP
             if (selector_subgraph_seen.insert(step.value).second) {
               subgraph_selectors.push_back(step.value);
             }
+#else
+            subgraph_selectors.push_back(step.value);
+#endif
             if (depth0) {
               self_selectors.push_back(step.value);
             }
