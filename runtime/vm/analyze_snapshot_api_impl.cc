@@ -1058,6 +1058,15 @@ static bool DecodeFieldReference(const uint32_t* words, intptr_t count,
   return true;
 }
 
+// No selector could be recovered from this dispatch head.
+//
+// This has to be a value no selector can take, and 0 is not one: selector 0 is
+// `sub lr, x0, #kOriginElement`, which theirs reports for 803 functions in the
+// prog fixture. Using 0 for "unknown" made those indistinguishable from the
+// heads below that simply were not decoded, and ShorebirdSelfAndOpHashes
+// dropped both.
+static constexpr intptr_t kNoSelector = -1;
+
 // Instructions consumed by a dispatch-table call opening at words[i].
 //
 // 0x100196e64-0x100196fe4. The tail is always `ldr lr,[x21,lr,lsl 3]` ;
@@ -1082,7 +1091,9 @@ static bool DecodeDispatchCall(const uint32_t* words, intptr_t count,
     if ((w & 0x201F001F) != 0x2000001E) return false;
     j = i + 1;
     n = 3;
-    if (selector_offset) *selector_offset = 0;
+    // `mov lr, x0` is the row index with no adjustment, so the selector is the
+    // origin itself. Reporting 0 here lost it on 898 functions in prog.
+    if (selector_offset) *selector_offset = DispatchTable::kOriginElement;
   } else if ((w & 0x1F800000) == 0x12800000) {          // move wide immediate
     if ((w & 0x1F) != kIP1Register || i + 1 >= count) return false;
     j = i + 1;
@@ -1094,13 +1105,18 @@ static bool DecodeDispatchCall(const uint32_t* words, intptr_t count,
     }
     if (j >= count || (words[j] & 0x1F1F03FF) != 0x0B11001E) return false;
     j++;
-    if (selector_offset) *selector_offset = 0;
+    // movz/movk into IP1 then `add lr, x0, x17`. The immediate is recoverable;
+    // reconstructing it is its own change with its own negative control, so
+    // for now say "not decoded" rather than a value this can never be.
+    if (selector_offset) *selector_offset = kNoSelector;
   } else if ((w & 0x1F800000) == 0x12000000) {          // logical immediate
     if ((w & 0x1F) != kIP1Register || i + 1 >= count) return false;
     if ((words[i + 1] & 0x1F1F03FF) != 0x0B11001E) return false;
     j = i + 2;
     n = 4;
-    if (selector_offset) *selector_offset = 0;
+    // Logical immediate into IP1. Recoverable via DecodeBitMasks; same note as
+    // the movz head above.
+    if (selector_offset) *selector_offset = kNoSelector;
   } else if ((w & 0x1F0003FF) == 0x1100001E) {          // add/sub lr, x0, #imm
     j = i + 1;
     n = 3;
@@ -1224,7 +1240,7 @@ ShorebirdCodeFacts ComputeShorebirdCodeFacts(const uint8_t* code,
       continue;
     }
 
-    intptr_t sel_offset = 0;
+    intptr_t sel_offset = kNoSelector;
     if (DecodeDispatchCall(w_at, words, i, &used, &sel_offset)) {
       facts.classified.push_back({ShorebirdClassifiedStep::kDispatch, used, sel_offset});
       i += used;
@@ -1684,7 +1700,7 @@ ShorebirdClassifiedHashes ShorebirdSelfAndOpHashes(
         case ShorebirdClassifiedStep::kDispatch:
           kind = kEntryDispatchTableCall;
           value = 1;
-          if (step.value != 0) {
+          if (step.value != kNoSelector) {
             if (selector_subgraph_seen.insert(step.value).second) {
               subgraph_selectors.push_back(step.value);
             }
