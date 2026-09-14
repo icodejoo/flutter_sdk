@@ -1071,10 +1071,25 @@ static constexpr intptr_t kNoSelector = -1;
 // default-agnostic: it reads whichever value is committed, measures it, flips,
 // measures again, restores and proves the binary comes back byte for byte.
 //
+// Measured (hello+prog, the two independent fixtures; theirs = 9619 self_pp
+// element slots):
+//   dedup ON  ours 8263 slots, 1356 missing, 462 functions not ordered-equal
+//   dedup OFF ours 9617 slots,    2 missing,   2 functions not ordered-equal
+// diff_units.sh shorebird went 41344 -> 39425 with the dedup off. Theirs plainly
+// does not deduplicate, so neither do we: the default is 0.
+//
+// ⚠️ This is NOT the clean reproduction F66 got on subgraph_selectors. Two prog
+// functions still come up one slot short -- index_in_entries 1580 and 1633,
+// ours 14 slots against their 15, both missing pool index 1332 -- so the
+// undeduped self_pp is ordered-equal on 4594 of 4596 functions and NOT on all
+// of them. The honest reading therefore stays "the values match and the order
+// matches everywhere we can see except at those two sites", not "our walk is
+// theirs". Those two functions are the whole remaining self_pp evidence debt.
+//
 // 1 = dedup ON (the historical behaviour). 0 = emit every pool reference the
 // classifier fires on, in walk order.
 #ifndef F67_POOL_SEEN_DEDUP
-#define F67_POOL_SEEN_DEDUP 1
+#define F67_POOL_SEEN_DEDUP 0
 #endif
 
 // `add lr, x0, x17` makes the row index (origin + x17), so whatever was
