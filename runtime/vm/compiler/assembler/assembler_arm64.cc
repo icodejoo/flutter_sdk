@@ -1304,8 +1304,15 @@ void Assembler::LoadSFromOffset(VRegister dest, Register base, int32_t offset) {
 }
 
 void Assembler::LoadDFromOffset(VRegister dest, Register base, int32_t offset) {
-  auto const type = Address::AddressType::Offset;
-  fldrd(dest, PrepareLargeOffset(base, offset, kDWord, type));
+  const auto emit = [&]() {
+    auto const type = Address::AddressType::Offset;
+    fldrd(dest, PrepareLargeOffset(base, offset, kDWord, type));
+  };
+  if (FLAG_precompiled_mode && base == PP) {
+    PadLoadStore(emit, base, offset, kEightBytes, Address::Offset);
+  } else {
+    emit();
+  }
 }
 
 void Assembler::LoadQFromOffset(VRegister dest, Register base, int32_t offset) {
