@@ -230,6 +230,23 @@ void Thread::InitVMConstants() {
       kPropagateErrorRuntimeEntry.GetEntryPointNoRedirect();
 #endif
 
+  // Shorebird: the three native-call trampoline stub entry points, cached the
+  // same way the CACHED_VM_STUBS_ADDRESSES_LIST entries above are. They are not
+  // in that X-macro list because that list's members are declared in the middle
+  // of Thread; appending there would shift every later offset and CheckOffsets()
+  // validates those against the checked-in runtime_offsets_extracted.h table,
+  // which this machine cannot regenerate (see thread.h). So they are declared at
+  // the tail of the Shorebird block and written here instead.
+  ASSERT(call_bootstrap_native_entry_point_ == 0);
+  ASSERT(call_no_scope_native_entry_point_ == 0);
+  ASSERT(call_auto_scope_native_entry_point_ == 0);
+  call_bootstrap_native_entry_point_ =
+      StubCode::CallBootstrapNative().EntryPoint();
+  call_no_scope_native_entry_point_ =
+      StubCode::CallNoScopeNative().EntryPoint();
+  call_auto_scope_native_entry_point_ =
+      StubCode::CallAutoScopeNative().EntryPoint();
+
 // Setup the thread specific reusable handles.
 #define REUSABLE_HANDLE_ALLOCATION(object)                                     \
   this->object##_handle_ = this->AllocateReusableHandle<object>();
