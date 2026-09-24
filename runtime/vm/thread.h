@@ -665,6 +665,45 @@ class Thread : public ThreadState, public IntrusiveDListEntry<Thread> {
     return OFFSET_OF(Thread, indirect_static_call_table_);
   }
 
+  // Shorebird: cached entry points of the three native-call trampoline stubs.
+  //
+  // Theirs are a contiguous run at Thread+0x908/0x910/0x918
+  // (call_bootstrap_native_, call_no_scope_native_, call_auto_scope_native_),
+  // each written once in their Thread::InitVMConstants by dereferencing the
+  // StubCode table -- `ldr x9,[x8,#0x4c30]; ldur x9,[x9,#7]; str x9,[x0,#0x908]`
+  // -- i.e. ordinary cached stub entry points, not Simulator-specific state.
+  // Ours are appended, for the reason spelled out at is_simulating() above, so
+  // the offsets differ by construction; generated code must go through these
+  // accessors and never a literal.
+  //
+  // They exist because Shorebird's `link_lazily()` native call sites dispatch
+  // as `ldr x16,[PP,#slot]; asr x16,x16,#1; ldr x30,[THR,x16]; blr x30`, where
+  // the pool slot holds a Smi-tagged *Thread offset*. Linking such a site (see
+  // NativeEntry::LinkNativeCall) has to be able to swap the trampoline between
+  // bootstrap / no-scope / auto-scope, and with this shape the only way to do
+  // that is to rewrite which of these three fields the site indexes. That is
+  // why there are three of them and not just the bootstrap one.
+  uword call_bootstrap_native_entry_point() const {
+    return call_bootstrap_native_entry_point_;
+  }
+  static intptr_t call_bootstrap_native_entry_point_offset() {
+    return OFFSET_OF(Thread, call_bootstrap_native_entry_point_);
+  }
+
+  uword call_no_scope_native_entry_point() const {
+    return call_no_scope_native_entry_point_;
+  }
+  static intptr_t call_no_scope_native_entry_point_offset() {
+    return OFFSET_OF(Thread, call_no_scope_native_entry_point_);
+  }
+
+  uword call_auto_scope_native_entry_point() const {
+    return call_auto_scope_native_entry_point_;
+  }
+  static intptr_t call_auto_scope_native_entry_point_offset() {
+    return OFFSET_OF(Thread, call_auto_scope_native_entry_point_);
+  }
+
   TaskKind task_kind() const {
     return task_kind_.load(std::memory_order_acquire);
   }
@@ -1838,6 +1877,9 @@ class Thread : public ThreadState, public IntrusiveDListEntry<Thread> {
   uword base_instructions_entry_point_ = 0;
   uword base_instructions_end_ = 0;
   const uword* indirect_static_call_table_ = nullptr;
+  uword call_bootstrap_native_entry_point_ = 0;
+  uword call_no_scope_native_entry_point_ = 0;
+  uword call_auto_scope_native_entry_point_ = 0;
 
   explicit Thread(bool is_vm_isolate);
 
