@@ -119,7 +119,13 @@ class NativeCallPattern : public ValueObject {
 
   uword end_;
   intptr_t native_function_pool_index_;
+  // Upstream shape: index of a kTaggedObject slot holding the trampoline Code.
+  // Shorebird shape A (via_thread_field_): index of a kImmediate slot holding a
+  // Smi-tagged *Thread offset* naming one of the three
+  // call_*_native_entry_point_ fields. target()/set_target() translate between
+  // the two representations; see instructions_arm64.cc.
   intptr_t target_code_pool_index_;
+  bool via_thread_field_;
 
   DISALLOW_COPY_AND_ASSIGN(NativeCallPattern);
 };
