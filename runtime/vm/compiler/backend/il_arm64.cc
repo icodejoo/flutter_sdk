@@ -1362,12 +1362,22 @@ void NativeCallInstr::EmitNativeCode(FlowGraphCompiler* compiler) {
                    dart::Thread::exit_through_ffi_offset());
     const intptr_t thr_off =
         dart::Thread::call_bootstrap_native_entry_point_offset();
-    // AddImmediate always appends (it does not go through FindObject), so each
-    // call site gets its own slot -- required, since each is patched
+    // The slot is a kTaggedObject holding Smi(thr_off), not a kImmediate
+    // holding the same bits: their analyze_snapshot --dump_object_pool prints
+    // these slots as `<n> (obj)` (Smi 2312 = 0x908, their
+    // call_bootstrap_native_entry_point_), i.e. the entry_bits type is
+    // kTaggedObject. The loaded word is identical either way (a Smi's raw
+    // representation is value << kSmiTagSize), so the `asr` below is
+    // unchanged; only the pool entry's type tag differs.
+    //
+    // AddObject(const Object&, kPatchable) always appends -- it does not go
+    // through FindObject, and patchable entries are never entered into the
+    // dedup index table -- so each call site gets its own slot. That is
+    // required: NativeCallPattern::set_target rewrites each site's slot
     // independently.
-    const intptr_t idx = __ object_pool_builder().AddImmediate(
-        static_cast<uword>(thr_off) << kSmiTagSize,
-        compiler::ObjectPoolBuilderEntry::kPatchable);
+    const Smi& thr_off_smi = Smi::ZoneHandle(Smi::New(thr_off));
+    const intptr_t idx = __ object_pool_builder().AddObject(
+        thr_off_smi, compiler::ObjectPoolBuilderEntry::kPatchable);
     __ LoadWordFromPoolIndex(R16, idx);
     __ AsrImmediate(R16, R16, kSmiTagSize);
     CLOBBERS_LR({
