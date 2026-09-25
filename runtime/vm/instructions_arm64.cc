@@ -91,9 +91,10 @@ ICCallPattern::ICCallPattern(uword pc, const Code& code)
 // The pool slot holds SmiTag(<Thread offset of one of the three
 // call_*_native_entry_point_ fields>). There is no Code* trampoline slot at
 // such a site at all -- which trampoline runs is decided by *which Thread
-// field the offset names*, so relinking rewrites the immediate rather than
-// storing a Code object (ObjectPool::SetObjectAt would reject that anyway:
-// the slot's type tag is kImmediate).
+// field the offset names*, so relinking stores a different Smi rather than
+// a Code object. The slot's type tag is kTaggedObject (matching theirs, whose
+// --dump_object_pool prints it as `<n> (obj)`), so it is read and written as
+// a Smi through ObjectAt/SetObjectAt.
 //
 // This tail is byte-identical to the one FlowGraphCompiler::
 // EmitIndirectStaticCall emits for the DD table, but that construct never
@@ -147,8 +148,9 @@ NativeCallPattern::NativeCallPattern(uword pc, const Code& code)
 
 CodePtr NativeCallPattern::target() const {
   if (via_thread_field_) {
-    const intptr_t offset = static_cast<intptr_t>(
-        object_pool_.RawValueAt(target_code_pool_index_) >> kSmiTagSize);
+    const intptr_t offset = Smi::Value(Smi::RawCast(
+        object_pool_.ObjectAt<std::memory_order_acquire>(
+            target_code_pool_index_)));
     if (offset == Thread::call_bootstrap_native_entry_point_offset()) {
       return StubCode::CallBootstrapNative().ptr();
     }
@@ -177,8 +179,8 @@ void NativeCallPattern::set_target(const Code& target) const {
     } else {
       FATAL("NativeCallPattern: no Thread field caches this trampoline");
     }
-    object_pool_.SetRawValueAt<std::memory_order_release>(
-        target_code_pool_index_, static_cast<uword>(offset) << kSmiTagSize);
+    object_pool_.SetObjectAt<std::memory_order_release>(
+        target_code_pool_index_, Smi::Handle(Smi::New(offset)));
     return;
   }
   object_pool_.SetObjectAt<std::memory_order_release>(target_code_pool_index_,
