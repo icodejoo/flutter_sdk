@@ -1000,6 +1000,25 @@ char* Dart::FeaturesString(IsolateGroup* isolate_group, Snapshot::Kind kind) {
 #else
     buffer.AddString(" no-compressed-pointers");
 #endif
+
+#if defined(TARGET_ARCH_ARM64)
+    // Shorebird "shape A" native calls (NativeCallInstr::EmitNativeCode in
+    // il_arm64.cc) bake the compiling process's own
+    // dart::Thread::call_*_native_entry_point_offset() into object-pool slots
+    // and the running process indexes its Thread with them. These fields are
+    // not in runtime_offsets_extracted.h, so nothing else ties the compiling
+    // and running Thread layouts together: a build-configuration difference
+    // that moves them (e.g. dart_dynamic_modules) would otherwise make the
+    // first native call load an unrelated Thread field. Recording the three
+    // offsets here makes such a snapshot fail VerifyFeatures instead.
+    if (kind == Snapshot::kFullAOT) {
+      buffer.Printf(
+          " shorebird-native-entry-thr-offsets=%" Pd ",%" Pd ",%" Pd,
+          Thread::call_bootstrap_native_entry_point_offset(),
+          Thread::call_no_scope_native_entry_point_offset(),
+          Thread::call_auto_scope_native_entry_point_offset());
+    }
+#endif
   }
 
 #undef ADD_ISOLATE_FLAG

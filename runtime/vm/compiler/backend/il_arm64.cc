@@ -1339,8 +1339,8 @@ void NativeCallInstr::EmitNativeCode(FlowGraphCompiler* compiler) {
     // The slot holds SmiTag(<Thread offset of call_bootstrap_native_entry_
     // point_>). Relinking this site (NativeEntry::LinkNativeCall ->
     // CodePatcher::PatchNativeCallAt -> NativeCallPattern::set_target) rewrites
-    // that immediate to name the no-scope or auto-scope field instead; that is
-    // why Thread caches all three and not just the bootstrap one.
+    // that Smi to name the no-scope or auto-scope field instead; that is why
+    // Thread caches all three and not just the bootstrap one.
     //
     // F79 reverted F37's first attempt at this shape for two reasons, both now
     // addressed: (1) it branched through bootstrap_native_wrapper_entry_point_,
@@ -1348,18 +1348,19 @@ void NativeCallInstr::EmitNativeCode(FlowGraphCompiler* compiler) {
     // entry point -- 531c5356dda adds the real cached stub entry points;
     // (2) NativeCallPattern could not decode the shape and produced a garbage
     // pool index with asserts compiled out -- edce6e25b77 teaches it the shape
-    // and the immediate-slot contract.
+    // (the slot is now a Smi-tagged kTaggedObject, see below).
     //
     // Thread's own offsets are used rather than target::Thread's because these
     // three fields are not in the checked-in runtime_offsets_extracted.h table
     // that this machine cannot regenerate (same situation as
-    // Thread::is_simulating_, see thread.h). That substitution is only valid
-    // while the host and target Thread layouts agree, so check that against a
-    // neighbouring field which *is* in the table: a cross-architecture
-    // gen_snapshot then fails loudly here instead of emitting a wrong
-    // displacement.
-    RELEASE_ASSERT(compiler::target::Thread::exit_through_ffi_offset() ==
-                   dart::Thread::exit_through_ffi_offset());
+    // Thread::is_simulating_, see thread.h). That is only valid while the
+    // compiling and the running Thread layouts agree on these three fields.
+    // A compile-time comparison against a neighbouring field that *is* in the
+    // table cannot establish that (exit_through_ffi_ sits at the same offset in
+    // configurations where these three move), so the guard is instead on the
+    // three offsets themselves: Dart::FeaturesString records them in every
+    // arm64 AOT snapshot and SnapshotHeaderReader::VerifyFeatures refuses to
+    // load a snapshot whose recorded offsets differ from the loading VM's.
     const intptr_t thr_off =
         dart::Thread::call_bootstrap_native_entry_point_offset();
     // The slot is a kTaggedObject holding Smi(thr_off), not a kImmediate
