@@ -1298,9 +1298,24 @@ void Assembler::Load(Register dst, const Address& addr, OperandSize sz) {
   }
 }
 
+// Shorebird. LoadSFromOffset and LoadQFromOffset are padded to the pool
+// load footprint exactly like LoadDFromOffset below: their gen_snapshot emits
+// `ldr s, [PP, #off] ; nop ; nop` for a Float32 pool constant and
+// `movz TMP2, #off ; ldr q, [PP, TMP2] ; nop` for a 128-bit one (F134, SIMD
+// fixture Q68: fl, f2, f4). Without the padding the float site is one word,
+// so the self_pp scan never sees the window the object pool editor rewrites.
+// The counter needs no case of its own for kSWord/kQWord: it measures
+// PrepareLargeOffset, which is what these emit.
 void Assembler::LoadSFromOffset(VRegister dest, Register base, int32_t offset) {
-  auto const type = Address::AddressType::Offset;
-  fldrs(dest, PrepareLargeOffset(base, offset, kSWord, type));
+  const auto emit = [&]() {
+    auto const type = Address::AddressType::Offset;
+    fldrs(dest, PrepareLargeOffset(base, offset, kSWord, type));
+  };
+  if (FLAG_precompiled_mode && base == PP) {
+    PadLoadStore(emit, base, offset, kSWord, Address::Offset);
+  } else {
+    emit();
+  }
 }
 
 void Assembler::LoadDFromOffset(VRegister dest, Register base, int32_t offset) {
@@ -1316,8 +1331,15 @@ void Assembler::LoadDFromOffset(VRegister dest, Register base, int32_t offset) {
 }
 
 void Assembler::LoadQFromOffset(VRegister dest, Register base, int32_t offset) {
-  auto const type = Address::AddressType::Offset;
-  fldrq(dest, PrepareLargeOffset(base, offset, kQWord, type));
+  const auto emit = [&]() {
+    auto const type = Address::AddressType::Offset;
+    fldrq(dest, PrepareLargeOffset(base, offset, kQWord, type));
+  };
+  if (FLAG_precompiled_mode && base == PP) {
+    PadLoadStore(emit, base, offset, kQWord, Address::Offset);
+  } else {
+    emit();
+  }
 }
 
 void Assembler::Store(Register src, const Address& addr, OperandSize sz) {
