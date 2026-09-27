@@ -1486,13 +1486,18 @@ ShorebirdCodeFacts ComputeShorebirdCodeFacts(const uint8_t* code,
       //    both sides -- the fixed 3-n budget itself matches theirs (this is
       //    also why the F68 self_pp slots are a codegen-layout effect, not an
       //    over-eager decoder: their analyzer carries the same skip);
-      //  * but a DIRECT BRANCH (anything DecodeBranchDelta accepts: b, bl, b.cond,
-      //    local or external) inside the window is still classified, and it does
-      //    NOT spend the budget: `bl` at word 5 hashes identically to `bl` at
-      //    word 7 with 5-6 left as NOPs (their self_hash d539947c both ways),
-      //    i.e. the window slides past the branch and swallows word 7 instead.
+      //  * but a DIRECT BRANCH (anything DecodeBranchDelta accepts) inside the
+      //    window is handed to classify_branch and does NOT spend the budget:
+      //    `bl` at word 5 hashes identically to `bl` at word 7 with 5-6 left as
+      //    NOPs (their self_hash d539947c both ways), i.e. the window slides
+      //    past the branch and swallows word 7 instead. Measured to match
+      //    theirs for local b/bl/b.cond/cbz/tbz and for external b/bl.
       // Before this, ours swallowed the branch too: callees [19] vs their
       // [19,25], self_hash c9dafe74 vs d539947c.
+      // TODO(F135/N7): NOT handled -- a CONDITIONAL branch (b.cond/cbz) whose
+      // target is outside the function. classify_branch records it as kRaw and
+      // self_hash still differs from theirs, inside the window or not (probe
+      // rows N7, N7b-d, N7f). Pre-existing, out of F135 scope, still open.
       facts.classified.push_back({ShorebirdClassifiedStep::kPool, used, index});
 #if F67_POOL_SEEN_DEDUP
       if (pool_seen.insert(index).second) facts.pool_indices.push_back(index);
