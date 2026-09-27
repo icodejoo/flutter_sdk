@@ -1481,7 +1481,9 @@ ShorebirdCodeFacts ComputeShorebirdCodeFacts(const uint8_t* code,
       // F135 (2026-09-27). The skip window after a pool load. Measured against
       // THEIR analyze_snapshot by patching words into hello fn#13 (pool load at
       // word 4, window = words 5-6; spikes/shorebird_linkinfo_oracle/
-      // reports_20260925/Q68_window_patch_probe.py):
+      // reports_20260925/f135_window_patch_probe.py -- F142 landed this script
+      // and retargeted it at the iOS out_pm artifacts; the older
+      // Q68_window_patch_probe.py is mac-only history, not a runnable probe):
       //  * pool loads, field loads, mov, blr inside the window are swallowed on
       //    both sides -- the fixed 3-n budget itself matches theirs (this is
       //    also why the F68 self_pp slots are a codegen-layout effect, not an
