@@ -951,9 +951,10 @@ void StubCodeCompiler::GenerateTransitionDartToSimulatorIfNeededStub() {
   // reproduce the output, not that structure, and `cmp` against a freshly
   // extracted stub is what judges it.
   //
-  // The eight instructions that touch Thread cannot be byte-identical: their
-  // Shorebird block sits mid-struct at 0x8d8..0x900 while ours is appended, for
-  // the reason in Thread::is_simulating(). Everything else can be.
+  // The eight instructions that touch Thread encode Thread offsets. Since F147
+  // our Shorebird block sits where theirs does (0x8d8..0x900), so on arm64
+  // without compressed pointers those displacements equal theirs too; see
+  // Thread::is_simulating().
   RELEASE_ASSERT(target::Thread::exit_through_ffi_offset() ==
                  dart::Thread::exit_through_ffi_offset());
 
@@ -998,14 +999,14 @@ void StubCodeCompiler::GenerateTransitionDartToCpuIfNeededStub() {
   // spikes/shorebird_linkinfo_oracle/WRAPPER_STUBS.md section 7. It is not a
   // masked thunk: it masks nothing and branches on Thread::is_simulating_.
   //
-  // Thread::is_simulating_ cannot be read through target::Thread, because
-  // runtime_offsets_extracted.h is a checked-in table that this machine cannot
-  // regenerate (see thread.h). The host offset stands in for the target offset,
-  // which is only valid while the two layouts agree. Rather than assume that,
-  // check it against a neighbouring Thread field that *is* in the table: if the
-  // extracted offset and the host offset agree there, the layouts agree, and a
-  // cross-architecture gen_snapshot fails loudly here instead of silently
-  // emitting a wrong displacement.
+  // Thread::is_simulating_ cannot be read through target::Thread, because it is
+  // not listed in runtime_offsets_list.h, so runtime_offsets_extracted.h has no
+  // entry for it (see thread.h). The host offset stands in for the target
+  // offset, which is only valid while the two layouts agree. Rather than assume
+  // that, check it against a neighbouring Thread field that *is* in the table:
+  // if the extracted offset and the host offset agree there, the layouts agree,
+  // and a cross-architecture gen_snapshot fails loudly here instead of
+  // silently emitting a wrong displacement.
   RELEASE_ASSERT(target::Thread::exit_through_ffi_offset() ==
                  dart::Thread::exit_through_ffi_offset());
 

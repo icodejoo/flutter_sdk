@@ -663,9 +663,10 @@ void FlowGraphCompiler::EmitDispatchTableCall(
 // falls back through TMP2, which this sequence does not use.
 //
 // ⚠️ Thread::indirect_static_call_table_offset() rather than their literal
-// 0x978. Their Shorebird block sits mid-Thread and ours is appended, so 0x978
-// would read an unrelated field here -- and the symptom would look like a
-// corrupt table rather than a wrong offset.
+// 0x978. Ours sits at 0x978 too since F147, but only on arm64 without
+// compressed pointers; a literal would read an unrelated field anywhere else
+// -- and the symptom would look like a corrupt table rather than a wrong
+// offset.
 void FlowGraphCompiler::EmitIndirectStaticCall(
     intptr_t dd_slot,
     const Function& function,
