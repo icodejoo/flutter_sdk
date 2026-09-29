@@ -1351,9 +1351,9 @@ void NativeCallInstr::EmitNativeCode(FlowGraphCompiler* compiler) {
     // (the slot is now a Smi-tagged kTaggedObject, see below).
     //
     // Thread's own offsets are used rather than target::Thread's because these
-    // three fields are not in the checked-in runtime_offsets_extracted.h table
-    // that this machine cannot regenerate (same situation as
-    // Thread::is_simulating_, see thread.h). That is only valid while the
+    // three fields are not listed in runtime_offsets_list.h, so the extracted
+    // table has no entry for them (same situation as Thread::is_simulating_,
+    // see thread.h). That is only valid while the
     // compiling and the running Thread layouts agree on these three fields.
     // A compile-time comparison against a neighbouring field that *is* in the
     // table cannot establish that (exit_through_ffi_ sits at the same offset in
