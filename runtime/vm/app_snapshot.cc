@@ -1168,6 +1168,12 @@ class ClassSerializationCluster : public SerializationCluster {
   }
 
   void WriteAlloc(Serializer* s) {
+    // Shorebird: pre-size the reader's class table before any classes are
+    // allocated into it, so its capacity is known up front rather than
+    // growing incrementally (mirrors the per-cluster FieldTable pre-sizing
+    // pattern used by ProgramDeserializationRoots::ReadRoots).
+    s->WriteUnsigned(s->isolate_group()->class_table()->NumCids() - 1);
+
     intptr_t count = objects_.length();
     s->WriteUnsigned(count);
     for (intptr_t i = 0; i < count; i++) {
@@ -1231,6 +1237,12 @@ class ClassDeserializationCluster : public DeserializationCluster {
   ~ClassDeserializationCluster() {}
 
   void ReadAlloc(Deserializer* d) override {
+    // Shorebird: pre-size the class table's capacity/num_cids from the
+    // writer's max_cid, before any individual class is allocated below.
+    ClassTable* table = d->isolate_group()->class_table();
+    intptr_t max_cid = d->ReadUnsigned();
+    table->AllocateIndex(max_cid);
+
     ReadAllocFixedSize(d, Class::InstanceSize());
   }
 
