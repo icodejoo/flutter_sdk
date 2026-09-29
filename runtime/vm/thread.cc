@@ -232,11 +232,9 @@ void Thread::InitVMConstants() {
 
   // Shorebird: the three native-call trampoline stub entry points, cached the
   // same way the CACHED_VM_STUBS_ADDRESSES_LIST entries above are. They are not
-  // in that X-macro list because that list's members are declared in the middle
-  // of Thread; appending there would shift every later offset and CheckOffsets()
-  // validates those against the checked-in runtime_offsets_extracted.h table,
-  // which this machine cannot regenerate (see thread.h). So they are declared at
-  // the tail of the Shorebird block and written here instead.
+  // in that X-macro list because theirs are not: their fields sit in the
+  // Shorebird block after random_ (Thread+0x908..0x918), and so do ours (F147),
+  // so they are written here explicitly -- as their InitVMConstants does.
   ASSERT(call_bootstrap_native_entry_point_ == 0);
   ASSERT(call_no_scope_native_entry_point_ == 0);
   ASSERT(call_auto_scope_native_entry_point_ == 0);
@@ -1722,20 +1720,13 @@ void Thread::SetupDartMutatorStateDependingOnSnapshot(IsolateGroup* group) {
     base_instructions_entry_point_ = BaseSnapshotInstructions();
     base_instructions_end_ = BaseSnapshotInstructionsEnd();
 
-    // Shorebird: the two stubs the Resume stub dispatches to once a base range
-    // exists. Same situation the pair above was in -- accessors, setters and
-    // offset getters all present, nothing ever writing them -- except these are
-    // *read by generated code on a live path*: with a base set, Resume's
-    // have_base_range arm ends in `Jump(resume_on_{cpu,simulator}_entry_point)`.
-    // Left at zero that is a jump to 0, and the only reason it never showed up
-    // is that every test so far ran with no base snapshot, so control took the
-    // no-base fast path instead. Registering the base snapshots was enough to
-    // segfault at the first await (2026-09-03, host repro FHP_SETBASE=1).
-    // Where the write belongs is our choice, not recovered from theirs; here is
-    // where the range it guards is computed, so the two cannot disagree.
-    resume_on_cpu_entry_point_ = StubCode::ResumeOnCPU().EntryPoint();
-    resume_on_simulator_entry_point_ =
-        StubCode::ResumeOnSimulator().EntryPoint();
+    // resume_on_{cpu,simulator}_entry_point_ -- the two stubs Resume's
+    // have_base_range arm jumps to -- used to be written here, because nothing
+    // else wrote them and a zero there segfaulted at the first await once a
+    // base snapshot was registered (2026-09-03, host repro FHP_SETBASE=1).
+    // They are CACHED_VM_STUBS_ADDRESSES_LIST entries now (F147), as theirs
+    // are, so InitVMConstants writes them for every Thread before it can run
+    // Dart code.
 #define INIT_ENTRY_POINT(name)                                                 \
   if (object_store->name() != Object::null()) {                                \
     name##_entry_point_ = Function::EntryPointOf(object_store->name());        \

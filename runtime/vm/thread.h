@@ -256,6 +256,13 @@ class Thread;
   V(uword, resume_interpreter_adjusted_entry_point_,                           \
     StubCode::ResumeInterpreter().EntryPoint() +                               \
         SuspendStubABI::kResumePcDistance,                                     \
+    0)                                                                         \
+  /* Shorebird: their Thread+0x288 / +0x290. Entries of this list in theirs */ \
+  /* too -- their InitVMConstants stores 0x280, 0x288, 0x290, 0x298 as one  */ \
+  /* run -- and read by the Resume stub once a base snapshot is set.        */ \
+  V(uword, resume_on_simulator_entry_point_,                                   \
+    StubCode::ResumeOnSimulator().EntryPoint(), 0)                             \
+  V(uword, resume_on_cpu_entry_point_, StubCode::ResumeOnCPU().EntryPoint(),   \
     0)
 
 #define CACHED_ADDRESSES_LIST(V)                                               \
@@ -520,19 +527,26 @@ class Thread : public ThreadState, public IntrusiveDListEntry<Thread> {
   //
   // Shorebird declares the field in the middle of Thread -- offset 0x8d8,
   // thread.h:1643 per the Flutter dSYM, with dart_state_is_on_cpu_ directly
-  // after it. We append it to the end of the members instead: an insertion in
-  // the middle shifts every Thread offset after it, and those offsets live in
-  // the checked-in runtime_offsets_extracted.h table that CheckOffsets()
-  // validates at VM startup. So our offset differs from theirs by construction
-  // and generated code must go through is_simulating_offset(), never a literal.
+  // after it -- and so do we (F147): every Shorebird Thread field sits where
+  // theirs does, in their order, so each offset equals theirs on arm64 without
+  // compressed pointers. That insertion shifts every later upstream Thread
+  // offset, so the four arm64 sections without compressed pointers
+  // ({,!}PRODUCT x {JIT,AOT}) of runtime_offsets_extracted.h, which
+  // CheckOffsets() validates, were regenerated with offsets_extractor and
+  // offsets_extractor_aotruntime in the same change. The other sections
+  // (compressed pointers, other arches) were NOT regenerated and are stale:
+  // those configurations fail CheckOffsets until
+  // tools/run_offsets_extractor.dart is rerun for them. Generated code still
+  // goes through is_simulating_offset(), never a literal, because those other
+  // configurations have a different layout.
   uword is_simulating() const { return is_simulating_; }
   void set_is_simulating(uword value) { is_simulating_ = value; }
   static intptr_t is_simulating_offset() {
     return OFFSET_OF(Thread, is_simulating_);
   }
 
-  // The rest of their Shorebird block. Names and order are theirs, from the
-  // Flutter dSYM; only the offsets differ, for the reason above.
+  // The rest of their Shorebird block. Names, order and offsets are theirs,
+  // from the Flutter dSYM.
   //
   //   dart_state_is_on_cpu_       1 while Dart is running on the real CPU. The
   //                               transition stubs assert its value and toggle
@@ -607,23 +621,19 @@ class Thread : public ThreadState, public IntrusiveDListEntry<Thread> {
   // are the ResumeOnSimulator and ResumeOnCPU entry points; the last two bound
   // the base snapshot's instruction range, which is how Resume decides whether
   // a resume PC is base code the CPU can run or patch code the simulator must
-  // interpret.
+  // interpret. The first two are CACHED_VM_STUBS_ADDRESSES_LIST entries, so
+  // their *_offset() getters come from DEFINE_OFFSET_METHOD and InitVMConstants
+  // writes them.
   uword resume_on_simulator_entry_point() const {
     return resume_on_simulator_entry_point_;
   }
   void set_resume_on_simulator_entry_point(uword v) {
     resume_on_simulator_entry_point_ = v;
   }
-  static intptr_t resume_on_simulator_entry_point_offset() {
-    return OFFSET_OF(Thread, resume_on_simulator_entry_point_);
-  }
 
   uword resume_on_cpu_entry_point() const { return resume_on_cpu_entry_point_; }
   void set_resume_on_cpu_entry_point(uword v) {
     resume_on_cpu_entry_point_ = v;
-  }
-  static intptr_t resume_on_cpu_entry_point_offset() {
-    return OFFSET_OF(Thread, resume_on_cpu_entry_point_);
   }
 
   uword base_instructions_entry_point() const {
@@ -646,12 +656,9 @@ class Thread : public ThreadState, public IntrusiveDListEntry<Thread> {
   // Precompiler::FinalizeIndirectStaticCallTable builds, indexed by dd_slot.
   // IndirectStaticCallInstr::EmitNativeCode dispatches through this.
   //
-  // Theirs is at Thread+0x978. Ours cannot be: their Shorebird block sits in
-  // the middle of Thread and ours is appended, for the reason spelled out at
-  // is_simulating() above. Generated code must go through
-  // indirect_static_call_table_offset() and never a literal -- hardcoding
-  // 0x978 would read an unrelated field of our Thread and the mistake would
-  // look like a table-contents bug rather than an offset bug.
+  // Theirs is at Thread+0x978, right after thread_locals_; so is ours (F147).
+  // Generated code must still go through indirect_static_call_table_offset()
+  // and never a literal, for the reason spelled out at is_simulating() above.
   // const uword* rather than uword: that is the type their engine's dSYM gives
   // it (thread.h:1685), and it is what dispatch_table_array_ carries one
   // mechanism over. Emitted code cannot tell the difference -- it loads the
@@ -674,9 +681,8 @@ class Thread : public ThreadState, public IntrusiveDListEntry<Thread> {
   // each written once in their Thread::InitVMConstants by dereferencing the
   // StubCode table -- `ldr x9,[x8,#0x4c30]; ldur x9,[x9,#7]; str x9,[x0,#0x908]`
   // -- i.e. ordinary cached stub entry points, not Simulator-specific state.
-  // Ours are appended, for the reason spelled out at is_simulating() above, so
-  // the offsets differ by construction; generated code must go through these
-  // accessors and never a literal.
+  // Ours sit at the same offsets (F147); generated code must still go through
+  // these accessors and never a literal (see is_simulating() above).
   //
   // They exist because Shorebird's `link_lazily()` native call sites dispatch
   // as `ldr x16,[PP,#slot]; asr x16,x16,#1; ldr x30,[THR,x16]; blr x30`, where
@@ -1663,6 +1669,11 @@ class Thread : public ThreadState, public IntrusiveDListEntry<Thread> {
   uword resume_pc_ = 0;
   uword saved_shadow_call_stack_ = 0;
 
+  // Shorebird: their Thread+0x700 / +0x708 (the base snapshot's instruction
+  // range, read by the Resume stub). See base_instructions_entry_point().
+  uword base_instructions_entry_point_ = 0;
+  uword base_instructions_end_ = 0;
+
   /*
    * The execution state for a thread.
    *
@@ -1725,6 +1736,25 @@ class Thread : public ThreadState, public IntrusiveDListEntry<Thread> {
   ALIGN8 int64_t next_task_id_;
   ALIGN8 Random random_;
 
+  // Shorebird: their block at Thread+0x8d8..0x938, in their order. See
+  // is_simulating() and the accessors that follow it.
+  uword is_simulating_ = 0;
+  uword dart_state_is_on_cpu_ = 0;
+  uword simulator_csp_ = 0;
+  uword simulator_async_resume_pc_ = 0;
+  uword simulator_execute_ = 0;
+  uword simulator_call_from_ffi_ = 0;
+  uword call_bootstrap_native_entry_point_ = 0;
+  uword call_no_scope_native_entry_point_ = 0;
+  uword call_auto_scope_native_entry_point_ = 0;
+  uword enter_safepoint_entry_point_ = 0;
+  uword exit_safepoint_entry_point_ = 0;
+  // Placeholder, never read or written: holds their 0x930 so everything after
+  // it lands on their offsets. Theirs caches the entry point of the runtime
+  // entry of the same name, which upstream deleted in 8085a97a637 (an ancestor
+  // of this tree); their prog snapshot never touches [THR,#0x930].
+  uword exit_safepoint_ignore_unwind_in_progress_entry_point_ = 0;
+
   TsanUtils* tsan_utils_ = nullptr;
 
   bool single_step_ = false;
@@ -1735,6 +1765,9 @@ class Thread : public ThreadState, public IntrusiveDListEntry<Thread> {
   TimelineStream* const dart_stream_;
   StreamInfo* const service_extension_stream_;
   ArrayPtr thread_locals_ = nullptr;
+
+  // Shorebird: their Thread+0x978. See indirect_static_call_table().
+  const uword* indirect_static_call_table_ = nullptr;
 
   // ---- End accessed from generated code. ----
 
@@ -1864,28 +1897,6 @@ class Thread : public ThreadState, public IntrusiveDListEntry<Thread> {
   std::unique_ptr<WeakTable> forward_table_old_;
 
   MallocGrowableArray<ObjectPtr> pointers_to_verify_at_exit_;
-
-  // Shorebird. Deliberately last -- see is_simulating() for why these are
-  // appended rather than placed where theirs sit. Theirs form one contiguous
-  // run at 0x8d8..0x900 (is_simulating_, dart_state_is_on_cpu_,
-  // simulator_csp_, simulator_async_resume_pc_, simulator_execute_,
-  // simulator_call_from_ffi_); ours keep that order but not those offsets.
-  uword is_simulating_ = 0;
-  uword dart_state_is_on_cpu_ = 0;
-  uword simulator_csp_ = 0;
-  uword simulator_async_resume_pc_ = 0;
-  uword simulator_execute_ = 0;
-  uword simulator_call_from_ffi_ = 0;
-  uword enter_safepoint_entry_point_ = 0;
-  uword exit_safepoint_entry_point_ = 0;
-  uword resume_on_simulator_entry_point_ = 0;
-  uword resume_on_cpu_entry_point_ = 0;
-  uword base_instructions_entry_point_ = 0;
-  uword base_instructions_end_ = 0;
-  const uword* indirect_static_call_table_ = nullptr;
-  uword call_bootstrap_native_entry_point_ = 0;
-  uword call_no_scope_native_entry_point_ = 0;
-  uword call_auto_scope_native_entry_point_ = 0;
 
   explicit Thread(bool is_bootstrapping);
 
