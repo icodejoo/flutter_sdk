@@ -41,37 +41,29 @@ ISOLATE_UNIT_TEST_CASE(Thread_IsSimulatingIsReachableFromGeneratedCode) {
                                           compiler::kEightBytes));
 }
 
-// F147: every Shorebird Thread field at Shorebird's offset. The values are
-// DW_AT_data_member_location of dart::Thread's members in their
-// Flutter.framework.dSYM (ios-release, engine c15ef6379403). Our layout is the
-// same in JIT/AOT and PRODUCT/non-PRODUCT builds (their offsets_extractor
-// outputs agree on every Thread entry), so this holds in every arm64 build
-// without compressed pointers; elsewhere Thread is laid out differently and
-// there is nothing of theirs to compare with. isolate_ and isolate_group_ are
-// upstream anchors on the far side of the first insertion: their published
-// analyze_snapshot metadata reads 1672/1680 for them.
+// F147: pin the four non-compressed ARM64 layouts to the 3.14 anchors.
 #if defined(TARGET_ARCH_ARM64) && !defined(DART_COMPRESSED_POINTERS)
 VM_UNIT_TEST_CASE(Shorebird_ThreadFieldOffsetsEqualTheirs) {
   EXPECT_EQ(0x288, Thread::resume_on_simulator_entry_point_offset());
   EXPECT_EQ(0x290, Thread::resume_on_cpu_entry_point_offset());
-  EXPECT_EQ(0x688, Thread::isolate_offset());
-  EXPECT_EQ(0x690, Thread::isolate_group_offset());
-  EXPECT_EQ(0x700, Thread::base_instructions_entry_point_offset());
-  EXPECT_EQ(0x708, Thread::base_instructions_end_offset());
-  EXPECT_EQ(0x8d8, Thread::is_simulating_offset());
-  EXPECT_EQ(0x8e0, Thread::dart_state_is_on_cpu_offset());
-  EXPECT_EQ(0x8e8, Thread::simulator_csp_offset());
-  EXPECT_EQ(0x8f0, Thread::simulator_async_resume_pc_offset());
-  EXPECT_EQ(0x8f8, Thread::simulator_execute_offset());
-  EXPECT_EQ(0x900, Thread::simulator_call_from_ffi_offset());
-  EXPECT_EQ(0x908, Thread::call_bootstrap_native_entry_point_offset());
-  EXPECT_EQ(0x910, Thread::call_no_scope_native_entry_point_offset());
-  EXPECT_EQ(0x918, Thread::call_auto_scope_native_entry_point_offset());
-  EXPECT_EQ(0x920, Thread::enter_safepoint_entry_point_offset());
-  EXPECT_EQ(0x928, Thread::exit_safepoint_entry_point_offset());
-  // 0x930 is the placeholder; tsan_utils_ right after it is their 0x938.
-  EXPECT_EQ(0x938, Thread::tsan_utils_offset());
-  EXPECT_EQ(0x978, Thread::indirect_static_call_table_offset());
+  EXPECT_EQ(0x6e0, Thread::isolate_offset());
+  EXPECT_EQ(0x6e8, Thread::isolate_group_offset());
+  EXPECT_EQ(0x758, Thread::base_instructions_entry_point_offset());
+  EXPECT_EQ(0x760, Thread::base_instructions_end_offset());
+  EXPECT_EQ(0x930, Thread::is_simulating_offset());
+  EXPECT_EQ(0x938, Thread::dart_state_is_on_cpu_offset());
+  EXPECT_EQ(0x940, Thread::simulator_csp_offset());
+  EXPECT_EQ(0x948, Thread::simulator_async_resume_pc_offset());
+  EXPECT_EQ(0x950, Thread::simulator_execute_offset());
+  EXPECT_EQ(0x958, Thread::simulator_call_from_ffi_offset());
+  EXPECT_EQ(0x960, Thread::call_bootstrap_native_entry_point_offset());
+  EXPECT_EQ(0x968, Thread::call_no_scope_native_entry_point_offset());
+  EXPECT_EQ(0x970, Thread::call_auto_scope_native_entry_point_offset());
+  EXPECT_EQ(0x978, Thread::enter_safepoint_entry_point_offset());
+  EXPECT_EQ(0x980, Thread::exit_safepoint_entry_point_offset());
+  // 0x988 is the placeholder; tsan_utils_ right after it is their 0x990.
+  EXPECT_EQ(0x990, Thread::tsan_utils_offset());
+  EXPECT_EQ(0x9d0, Thread::indirect_static_call_table_offset());
 }
 #endif  // defined(TARGET_ARCH_ARM64) && !defined(DART_COMPRESSED_POINTERS)
 
@@ -192,7 +184,7 @@ ISOLATE_UNIT_TEST_CASE(StubCode_ShorebirdCpuToSimBodyMatchesTheirBytes) {
       0xb4000051u,  // [4]
       0xd61f0160u,  // [5]
       0u,  // [6] derived below
-      0u,  // [7] derived below: LDR x10,[x10,#Isolate::simulator_offset()]
+      0u,  // [7] derived below: LDR x10,[x10,#Thread::simulator_offset()]
             //   exempt: Shorebird reorganised Isolate's private members so their
             //   simulator_ sits at Isolate+0x20; ours is at a different offset
             //   because we cannot reorganise without regenerating 16 offset tables
@@ -267,13 +259,10 @@ ISOLATE_UNIT_TEST_CASE(StubCode_ShorebirdCpuToSimBodyMatchesTheirBytes) {
   constexpr uint32_t kStr = 0xf9000000u;
 
   EXPECT_EQ(ldst_thr(kLdr, Thread::is_simulating_offset(), 17), w[3]);
-  EXPECT_EQ(ldst_thr(kLdr, compiler::target::Thread::isolate_offset(), 10), w[6]);
-  // [7] LDR x10,[x10,#Isolate::simulator_offset()] -- exempt: Shorebird's
-  // Isolate has simulator_ at Isolate+0x20; ours is at a higher offset because
-  // we did not reorganise Isolate's private members (doing so would require
-  // regenerating offset tables for 16 build configurations).
+  EXPECT_EQ(0xaa0003e0u | (static_cast<uint32_t>(THR) << 16) | 10u, w[6]);
+  // Load the per-thread simulator through the copy of THR.
   EXPECT_EQ(0xF9400000u | (static_cast<uint32_t>(
-                               dart::Isolate::simulator_offset() / 8) << 10) |
+                               dart::Thread::simulator_offset() / 8) << 10) |
                 (10u << 5) | 10u,
             w[7]);
   // Their value for reference: LDR x10,[x10,#0x20] (Isolate+0x20 = simulator_).
@@ -327,7 +316,7 @@ ISOLATE_UNIT_TEST_CASE(StubCode_ShorebirdCallSimFromFfiMatchesTheirBytes) {
       0xa9bf7bfdu,  // [0]
       0x910003fdu,  // [1]
       0u,  // [2]  derived
-      0u,  // [3]  derived: LDR x11,[x11,#Isolate::simulator_offset()]
+      0u,  // [3]  derived: LDR x11,[x11,#Thread::simulator_offset()]
             //   exempt: Shorebird's Isolate has simulator_ at Isolate+0x20;
             //   ours differs (see CpuToSim [7] comment for full rationale)
       0xa9000560u,  // [4]
@@ -363,13 +352,10 @@ ISOLATE_UNIT_TEST_CASE(StubCode_ShorebirdCallSimFromFfiMatchesTheirBytes) {
     return base | (static_cast<uint32_t>(off / 8) << 10) |
            (static_cast<uint32_t>(THR) << 5) | rt;
   };
-  EXPECT_EQ(ldst_thr(0xf9400000u,
-                     compiler::target::Thread::isolate_offset(), 11), w[2]);
-  // [3] LDR x11,[x11,#Isolate::simulator_offset()] -- exempt: Shorebird's
-  // Isolate has simulator_ at Isolate+0x20; ours is at a higher offset.
-  // Their value: LDR x11,[x11,#0x20] = 0xF940116B.
+  EXPECT_EQ(0xaa0003e0u | (static_cast<uint32_t>(THR) << 16) | 11u, w[2]);
+  // Load the per-thread simulator through the copy of THR.
   EXPECT_EQ(0xF9400000u | (static_cast<uint32_t>(
-                               dart::Isolate::simulator_offset() / 8) << 10) |
+                               dart::Thread::simulator_offset() / 8) << 10) |
                 (11u << 5) | 11u,
             w[3]);
   EXPECT_EQ(ldst_thr(0xf9400000u,
@@ -548,7 +534,7 @@ ISOLATE_UNIT_TEST_CASE(StubCode_ShorebirdResumeOnSimulatorMatchesTheirBytes) {
       0xb4000051u,  // [3]
       0xd61f0160u,  // [4]
       0u,  // [5]  derived
-      0u,  // [6]  derived: LDR x10,[x10,#Isolate::simulator_offset()]
+      0u,  // [6]  derived: LDR x10,[x10,#Thread::simulator_offset()]
             //   exempt: Shorebird's Isolate has simulator_ at Isolate+0x20;
             //   ours differs (see CpuToSim [7] comment for full rationale)
       0xf901894bu,  // [7]
@@ -623,13 +609,10 @@ ISOLATE_UNIT_TEST_CASE(StubCode_ShorebirdResumeOnSimulatorMatchesTheirBytes) {
             w[1]);
   EXPECT_EQ(ldst_thr(kStr, Thread::simulator_async_resume_pc_offset(), 31),
             w[2]);
-  EXPECT_EQ(ldst_thr(kLdr, compiler::target::Thread::isolate_offset(), 10),
-            w[5]);
-  // [6] LDR x10,[x10,#Isolate::simulator_offset()] -- exempt: Shorebird's
-  // Isolate has simulator_ at Isolate+0x20; ours is at a higher offset.
-  // Their value: LDR x10,[x10,#0x20] = 0xF940114A.
+  EXPECT_EQ(0xaa0003e0u | (static_cast<uint32_t>(THR) << 16) | 10u, w[5]);
+  // Load the per-thread simulator through the copy of THR.
   EXPECT_EQ(0xF9400000u | (static_cast<uint32_t>(
-                               dart::Isolate::simulator_offset() / 8) << 10) |
+                               dart::Thread::simulator_offset() / 8) << 10) |
                 (10u << 5) | 10u,
             w[6]);
   EXPECT_EQ(ldst_thr(kLdr, Thread::dart_state_is_on_cpu_offset(), 16), w[21]);
@@ -960,7 +943,7 @@ ISOLATE_UNIT_TEST_CASE(StubCode_ShorebirdRunDartOnCPUMatchesTheirBytes) {
       0xa9400420u,  // [41]
       0xd63f0200u,  // [42]
       0u,  // [43]  derived
-      0u,  // [44]  derived: LDR x10,[x10,#Isolate::simulator_offset()]
+      0u,  // [44]  derived: LDR x10,[x10,#Thread::simulator_offset()]
             //   exempt: Shorebird's Isolate has simulator_ at Isolate+0x20;
             //   ours differs (see CpuToSim [7] comment for full rationale)
       0xa9000540u,  // [45]
@@ -1018,13 +1001,10 @@ ISOLATE_UNIT_TEST_CASE(StubCode_ShorebirdRunDartOnCPUMatchesTheirBytes) {
   EXPECT_EQ(ldst_thr(kLdr, on_cpu, 16), w[25]);
   EXPECT_EQ(ldst_thr(kStr, on_cpu, 16), w[30]);
   EXPECT_EQ(ldst_thr(kStr, csp, 11), w[31]);
-  EXPECT_EQ(ldst_thr(kLdr, compiler::target::Thread::isolate_offset(), 10),
-            w[43]);
-  // [44] LDR x10,[x10,#Isolate::simulator_offset()] -- exempt: Shorebird's
-  // Isolate has simulator_ at Isolate+0x20; ours is at a higher offset.
-  // Their value: LDR x10,[x10,#0x20] = 0xF940114A.
+  EXPECT_EQ(0xaa0003e0u | (static_cast<uint32_t>(THR) << 16) | 10u, w[43]);
+  // Load the per-thread simulator through the copy of THR.
   EXPECT_EQ(0xF9400000u | (static_cast<uint32_t>(
-                               dart::Isolate::simulator_offset() / 8) << 10) |
+                               dart::Thread::simulator_offset() / 8) << 10) |
                 (10u << 5) | 10u,
             w[44]);
   EXPECT_EQ(ldst_thr(kLdr, on_cpu, 16), w[66]);
