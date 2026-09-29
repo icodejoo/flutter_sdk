@@ -29,8 +29,8 @@ namespace dart {
 // List of stubs created in the VM isolate, these stubs are shared by different
 // isolates running in this dart process.
 #define VM_STUB_CODE_LIST(V)                                                   \
-  V(JumpToFrame)                                                               \
   V(GetCStackPointer)                                                          \
+  V(JumpToFrame)                                                               \
   V(RunExceptionHandler)                                                       \
   V(RunExceptionHandlerUnbox)                                                  \
   V(DeoptForRewind)                                                            \
@@ -157,20 +157,6 @@ namespace dart {
   V(CallNativeThroughSafepoint)                                                \
   V(FfiCallTrampoline)                                                         \
   V(FfiCallbackTrampoline)                                                     \
-  V(TransitionDartToSimulatorIfNeeded)                                         \
-  V(TransitionDartToCpuIfNeeded)                                               \
-  V(ResumeOnCPU)                                                               \
-  V(CallSimulatorFromFfiTrampoline)                                            \
-  V(SimulatorCallBootstrapNative)                                              \
-  V(SimulatorCallAutoScopeNative)                                              \
-  V(SimulatorCallNoScopeNative)                                                \
-  V(SimulatorCallToRuntime)                                                    \
-  V(ResumeOnSimulator)                                                         \
-  V(SimulatorCallNativeThroughSafepoint)                                       \
-  V(CallClangCodeWithSimulatorArgs)                                            \
-  V(SimulatorEnterSafepoint)                                                   \
-  V(SimulatorExitSafepoint)                                                    \
-  V(RunDartOnCPU)                                                              \
   V(InitStaticField)                                                           \
   V(InitLateStaticField)                                                       \
   V(InitLateFinalStaticField)                                                  \
@@ -208,6 +194,22 @@ namespace dart {
   V(CheckIsolateFieldAccess)                                                   \
   V(CheckedStoreIntoShared)                                                    \
   V(EnsureDeeplyImmutable)                                                     \
+  /* Shorebird's stubs, in Shorebird's declaration order: the VM image lays */ \
+  /* stubs out in reverse declaration order, and theirs put these 14 first. */ \
+  V(CallClangCodeWithSimulatorArgs)                                            \
+  V(CallSimulatorFromFfiTrampoline)                                            \
+  V(SimulatorCallToRuntime)                                                    \
+  V(SimulatorCallNoScopeNative)                                                \
+  V(SimulatorCallAutoScopeNative)                                              \
+  V(SimulatorCallBootstrapNative)                                              \
+  V(SimulatorCallNativeThroughSafepoint)                                       \
+  V(TransitionDartToCpuIfNeeded)                                               \
+  V(TransitionDartToSimulatorIfNeeded)                                         \
+  V(RunDartOnCPU)                                                              \
+  V(ResumeOnCPU)                                                               \
+  V(ResumeOnSimulator)                                                         \
+  V(SimulatorEnterSafepoint)                                                   \
+  V(SimulatorExitSafepoint)                                                    \
   V(UnknownDartCode)
 
 }  // namespace dart
