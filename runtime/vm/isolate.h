@@ -1624,6 +1624,7 @@ class Isolate : public IntrusiveDListEntry<Isolate> {
   // Used to clear out `UntaggedFinalizerBase::isolate_` pointers on isolate
   // shutdown to prevent usage of dangling pointers.
   GrowableObjectArrayPtr finalizers_;
+  Simulator* simulator_ = nullptr;
   bool has_resumption_breakpoints_ = false;
   // End accessed from generated code.
 
@@ -1723,7 +1724,6 @@ class Isolate : public IntrusiveDListEntry<Isolate> {
   uint64_t terminate_capability_ = 0;
   void* init_callback_data_ = nullptr;
   Dart_EnvironmentCallback environment_callback_ = nullptr;
-  Simulator* simulator_ = nullptr;
   Mutex mutex_;  // Protects compiler stats.
   IsolateMessageHandler* message_handler_ = nullptr;
   intptr_t defer_finalization_count_ = 0;

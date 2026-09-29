@@ -239,7 +239,7 @@ static constexpr dart::compiler::target::word Instance_first_field_offset = 0x4;
 static constexpr dart::compiler::target::word Int32x4_value_offset = 0x8;
 static constexpr dart::compiler::target::word Isolate_finalizers_offset = 0xc;
 static constexpr dart::compiler::target::word
-    Isolate_has_resumption_breakpoints_offset = 0x10;
+    Isolate_has_resumption_breakpoints_offset = 0x14;
 static constexpr dart::compiler::target::word IsolateGroup_object_store_offset =
     0x10;
 static constexpr dart::compiler::target::word IsolateGroup_class_table_offset =
@@ -996,7 +996,7 @@ static constexpr dart::compiler::target::word Instance_first_field_offset = 0x8;
 static constexpr dart::compiler::target::word Int32x4_value_offset = 0x8;
 static constexpr dart::compiler::target::word Isolate_finalizers_offset = 0x18;
 static constexpr dart::compiler::target::word
-    Isolate_has_resumption_breakpoints_offset = 0x20;
+    Isolate_has_resumption_breakpoints_offset = 0x28;
 static constexpr dart::compiler::target::word IsolateGroup_object_store_offset =
     0x20;
 static constexpr dart::compiler::target::word IsolateGroup_class_table_offset =
@@ -1752,7 +1752,7 @@ static constexpr dart::compiler::target::word Instance_first_field_offset = 0x4;
 static constexpr dart::compiler::target::word Int32x4_value_offset = 0x8;
 static constexpr dart::compiler::target::word Isolate_finalizers_offset = 0xc;
 static constexpr dart::compiler::target::word
-    Isolate_has_resumption_breakpoints_offset = 0x10;
+    Isolate_has_resumption_breakpoints_offset = 0x14;
 static constexpr dart::compiler::target::word IsolateGroup_object_store_offset =
     0x10;
 static constexpr dart::compiler::target::word IsolateGroup_class_table_offset =
@@ -2508,7 +2508,7 @@ static constexpr dart::compiler::target::word Instance_first_field_offset = 0x8;
 static constexpr dart::compiler::target::word Int32x4_value_offset = 0x8;
 static constexpr dart::compiler::target::word Isolate_finalizers_offset = 0x18;
 static constexpr dart::compiler::target::word
-    Isolate_has_resumption_breakpoints_offset = 0x20;
+    Isolate_has_resumption_breakpoints_offset = 0x28;
 static constexpr dart::compiler::target::word IsolateGroup_object_store_offset =
     0x20;
 static constexpr dart::compiler::target::word IsolateGroup_class_table_offset =
@@ -3270,7 +3270,7 @@ static constexpr dart::compiler::target::word Instance_first_field_offset = 0x8;
 static constexpr dart::compiler::target::word Int32x4_value_offset = 0x8;
 static constexpr dart::compiler::target::word Isolate_finalizers_offset = 0x18;
 static constexpr dart::compiler::target::word
-    Isolate_has_resumption_breakpoints_offset = 0x20;
+    Isolate_has_resumption_breakpoints_offset = 0x28;
 static constexpr dart::compiler::target::word IsolateGroup_object_store_offset =
     0x20;
 static constexpr dart::compiler::target::word IsolateGroup_class_table_offset =
@@ -4029,7 +4029,7 @@ static constexpr dart::compiler::target::word Instance_first_field_offset = 0x8;
 static constexpr dart::compiler::target::word Int32x4_value_offset = 0x8;
 static constexpr dart::compiler::target::word Isolate_finalizers_offset = 0x18;
 static constexpr dart::compiler::target::word
-    Isolate_has_resumption_breakpoints_offset = 0x20;
+    Isolate_has_resumption_breakpoints_offset = 0x28;
 static constexpr dart::compiler::target::word IsolateGroup_object_store_offset =
     0x20;
 static constexpr dart::compiler::target::word IsolateGroup_class_table_offset =
@@ -4786,7 +4786,7 @@ static constexpr dart::compiler::target::word Instance_first_field_offset = 0x4;
 static constexpr dart::compiler::target::word Int32x4_value_offset = 0x8;
 static constexpr dart::compiler::target::word Isolate_finalizers_offset = 0xc;
 static constexpr dart::compiler::target::word
-    Isolate_has_resumption_breakpoints_offset = 0x10;
+    Isolate_has_resumption_breakpoints_offset = 0x14;
 static constexpr dart::compiler::target::word IsolateGroup_object_store_offset =
     0x10;
 static constexpr dart::compiler::target::word IsolateGroup_class_table_offset =
@@ -5544,7 +5544,7 @@ static constexpr dart::compiler::target::word Instance_first_field_offset = 0x8;
 static constexpr dart::compiler::target::word Int32x4_value_offset = 0x8;
 static constexpr dart::compiler::target::word Isolate_finalizers_offset = 0x18;
 static constexpr dart::compiler::target::word
-    Isolate_has_resumption_breakpoints_offset = 0x20;
+    Isolate_has_resumption_breakpoints_offset = 0x28;
 static constexpr dart::compiler::target::word IsolateGroup_object_store_offset =
     0x20;
 static constexpr dart::compiler::target::word IsolateGroup_class_table_offset =
@@ -12323,7 +12323,7 @@ static constexpr dart::compiler::target::word AOT_Int32x4_value_offset = 0x8;
 static constexpr dart::compiler::target::word AOT_Isolate_finalizers_offset =
     0xc;
 static constexpr dart::compiler::target::word
-    AOT_Isolate_has_resumption_breakpoints_offset = 0x10;
+    AOT_Isolate_has_resumption_breakpoints_offset = 0x14;
 static constexpr dart::compiler::target::word
     AOT_IsolateGroup_object_store_offset = 0x10;
 static constexpr dart::compiler::target::word
@@ -13163,7 +13163,7 @@ static constexpr dart::compiler::target::word AOT_Int32x4_value_offset = 0x8;
 static constexpr dart::compiler::target::word AOT_Isolate_finalizers_offset =
     0x18;
 static constexpr dart::compiler::target::word
-    AOT_Isolate_has_resumption_breakpoints_offset = 0x20;
+    AOT_Isolate_has_resumption_breakpoints_offset = 0x28;
 static constexpr dart::compiler::target::word
     AOT_IsolateGroup_object_store_offset = 0x20;
 static constexpr dart::compiler::target::word
@@ -14010,7 +14010,7 @@ static constexpr dart::compiler::target::word AOT_Int32x4_value_offset = 0x8;
 static constexpr dart::compiler::target::word AOT_Isolate_finalizers_offset =
     0x18;
 static constexpr dart::compiler::target::word
-    AOT_Isolate_has_resumption_breakpoints_offset = 0x20;
+    AOT_Isolate_has_resumption_breakpoints_offset = 0x28;
 static constexpr dart::compiler::target::word
     AOT_IsolateGroup_object_store_offset = 0x20;
 static constexpr dart::compiler::target::word
@@ -14853,7 +14853,7 @@ static constexpr dart::compiler::target::word AOT_Int32x4_value_offset = 0x8;
 static constexpr dart::compiler::target::word AOT_Isolate_finalizers_offset =
     0x18;
 static constexpr dart::compiler::target::word
-    AOT_Isolate_has_resumption_breakpoints_offset = 0x20;
+    AOT_Isolate_has_resumption_breakpoints_offset = 0x28;
 static constexpr dart::compiler::target::word
     AOT_IsolateGroup_object_store_offset = 0x20;
 static constexpr dart::compiler::target::word
@@ -15696,7 +15696,7 @@ static constexpr dart::compiler::target::word AOT_Int32x4_value_offset = 0x8;
 static constexpr dart::compiler::target::word AOT_Isolate_finalizers_offset =
     0x18;
 static constexpr dart::compiler::target::word
-    AOT_Isolate_has_resumption_breakpoints_offset = 0x20;
+    AOT_Isolate_has_resumption_breakpoints_offset = 0x28;
 static constexpr dart::compiler::target::word
     AOT_IsolateGroup_object_store_offset = 0x20;
 static constexpr dart::compiler::target::word
@@ -16537,7 +16537,7 @@ static constexpr dart::compiler::target::word AOT_Int32x4_value_offset = 0x8;
 static constexpr dart::compiler::target::word AOT_Isolate_finalizers_offset =
     0xc;
 static constexpr dart::compiler::target::word
-    AOT_Isolate_has_resumption_breakpoints_offset = 0x10;
+    AOT_Isolate_has_resumption_breakpoints_offset = 0x14;
 static constexpr dart::compiler::target::word
     AOT_IsolateGroup_object_store_offset = 0x10;
 static constexpr dart::compiler::target::word
@@ -17378,7 +17378,7 @@ static constexpr dart::compiler::target::word AOT_Int32x4_value_offset = 0x8;
 static constexpr dart::compiler::target::word AOT_Isolate_finalizers_offset =
     0x18;
 static constexpr dart::compiler::target::word
-    AOT_Isolate_has_resumption_breakpoints_offset = 0x20;
+    AOT_Isolate_has_resumption_breakpoints_offset = 0x28;
 static constexpr dart::compiler::target::word
     AOT_IsolateGroup_object_store_offset = 0x20;
 static constexpr dart::compiler::target::word

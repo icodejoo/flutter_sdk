@@ -360,8 +360,8 @@ void StubCodeCompiler::GenerateEnterSafepointStub() {
   __ ReserveAlignedFrameSpace(0);
   __ mov(CSP, SP);
 
-  __ ldr(R0, Address(THR, kEnterSafepointRuntimeEntry.OffsetFromThread()));
-  __ blr(R0);
+  __ ldr(R5, Address(THR, kEnterSafepointRuntimeEntry.OffsetFromThread()));
+  __ blr(R5);
 
   __ mov(SP, CALLEE_SAVED_TEMP2);
   __ mov(CSP, CALLEE_SAVED_TEMP);
@@ -386,8 +386,8 @@ void StubCodeCompiler::GenerateExitSafepointStub() {
 
   __ VerifyNotInGenerated(R0);
 
-  __ ldr(R0, Address(THR, kExitSafepointRuntimeEntry.OffsetFromThread()));
-  __ blr(R0);
+  __ ldr(R5, Address(THR, kExitSafepointRuntimeEntry.OffsetFromThread()));
+  __ blr(R5);
 
   __ mov(SP, CALLEE_SAVED_TEMP2);
   __ mov(CSP, CALLEE_SAVED_TEMP);
