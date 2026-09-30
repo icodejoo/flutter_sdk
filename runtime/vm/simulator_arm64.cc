@@ -2100,13 +2100,13 @@ void Simulator::DoRedirectedFfiCallback(Thread* thread,
     for (intptr_t i = kStackSlotsCopied - 1; i >= 0; i--) {
       *--sp = sp_in[i];
     }
-    *--sp = get_register(THR);
+    // Shorebird: the arm64 callback trampoline saves only THR and LR (the
+    // pre-ec77e28f266 shape), so the simulated frame does too.
     *--sp = get_register(LR);
-    *--sp = get_register(R20);
-    *--sp = get_register(R21);
+    *--sp = get_register(THR);
     set_register(nullptr, R31, reinterpret_cast<uword>(sp));
     COMPILE_ASSERT(FfiCallbackMetadata::kNativeCallbackTrampolineStackDelta ==
-                   4);
+                   2);
   }
 
   set_register(nullptr, R0, ctxt->integer_arguments[0]);
@@ -2143,14 +2143,12 @@ void Simulator::DoRedirectedFfiCallback(Thread* thread,
     // ldp lr, thr, [sp], 16!
     // <drop arguments>
     uword* sp = reinterpret_cast<uword*>(get_register(R31, R31IsSP));
-    set_register(nullptr, R21, *sp++);
-    set_register(nullptr, R20, *sp++);
-    set_register(nullptr, LR, *sp++);
     set_register(nullptr, THR, *sp++);
+    set_register(nullptr, LR, *sp++);
     sp += kStackSlotsCopied;
     set_register(nullptr, R31, reinterpret_cast<uword>(sp));
     COMPILE_ASSERT(FfiCallbackMetadata::kNativeCallbackTrampolineStackDelta ==
-                   4);
+                   2);
   }
 
   auto epilogue = reinterpret_cast<void* (*)(Thread*)>(out->epilogue);

@@ -228,8 +228,29 @@ void FfiCallbackMetadata::EnsureFreeListNotEmptyLocked() {
   trampoline_pages_.Add(new_page);
 
   // Fill in the runtime functions.
+#if defined(TARGET_ARCH_ARM64) && !defined(DART_TARGET_OS_FUCHSIA)
+  // Shorebird: the arm64 stub dispatches on the callback kind itself and
+  // calls each kind's exit function out of this table (the table layout is
+  // upstream's, only the entries past the first were unused since
+  // ec77e28f266). kExitSyncCallback is filled for completeness; the stub
+  // re-enters the safepoint inline instead of calling it.
+  FillRuntimeFunction(
+      new_page, kGetFfiCallbackMetadata,
+      reinterpret_cast<void*>(DLRT_GetFfiCallbackMetadataForInlineDispatch));
+  FillRuntimeFunction(new_page, kExitTemporaryIsolate,
+                      reinterpret_cast<void*>(DLRT_ExitTemporaryIsolate));
+  FillRuntimeFunction(
+      new_page, kExitIsolateGroupBoundIsolate,
+      reinterpret_cast<void*>(DLRT_ExitIsolateGroupBoundIsolate));
+  FillRuntimeFunction(
+      new_page, kExitSyncCallbackTargetIsolate,
+      reinterpret_cast<void*>(DLRT_ExitSyncCallbackTargetIsolate));
+  FillRuntimeFunction(new_page, kExitSyncCallback,
+                      reinterpret_cast<void*>(DLRT_ExitSyncCallback));
+#else
   FillRuntimeFunction(new_page, kGetFfiCallbackMetadata,
                       reinterpret_cast<void*>(DLRT_GetFfiCallbackMetadata));
+#endif
 
   // Add all the trampolines to the free list.
   const intptr_t trampolines_per_page = NumCallbackTrampolinesPerPage();

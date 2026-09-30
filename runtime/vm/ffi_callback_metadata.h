@@ -341,8 +341,16 @@ class FfiCallbackMetadata {
   static constexpr intptr_t kNativeCallbackTrampolineStackDelta = 4;
 #elif defined(TARGET_ARCH_ARM64)
   static constexpr intptr_t kNativeCallbackTrampolineSize = 8;
-  static constexpr intptr_t kNativeCallbackSharedStubSize = 232;
+  // Shorebird: 560, not upstream's 232. Their shared stub is the per-kind
+  // inline dispatch (see GenerateFfiCallbackTrampolineStub), 540 bytes, and
+  // their trampoline page holds 1978 trampolines: (16K - 560) / 8.
+  static constexpr intptr_t kNativeCallbackSharedStubSize = 560;
+#if defined(DART_TARGET_OS_FUCHSIA)
   static constexpr intptr_t kNativeCallbackTrampolineStackDelta = 4;
+#else
+  // Shorebird: the inline-dispatch stub saves only THR and LR on the C stack.
+  static constexpr intptr_t kNativeCallbackTrampolineStackDelta = 2;
+#endif
 #elif defined(TARGET_ARCH_RISCV32)
   static constexpr intptr_t kNativeCallbackTrampolineSize = 8;
   static constexpr intptr_t kNativeCallbackSharedStubSize = 190;
