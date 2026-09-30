@@ -2000,6 +2000,14 @@ bool Simulator::DecodeSimulatorToNativeTransition(Instr* instr) {
     return false;
   }
   const char* name = NameOfSimToCpuHypercall(imm);
+  // The leaf-runtime guard (ldr is_simulating_; cbz; brk) sits between the
+  // vm_tag store and a `blr x16`. Here the Thread's leaf entry points are
+  // RuntimeEntry::GetEntryPoint() redirections, so the simulated blr already
+  // reaches the runtime natively: carry on at the next instruction, which is
+  // what the unguarded sequence did.
+  if (imm == Instr::kCallLeafRuntimeOnCPUCode) {
+    return true;
+  }
   if (imm != Instr::kRunDartOnCPUCode) {
     FATAL("Simulator->CPU hypercall %s (brk #0x%x) is not implemented", name,
           imm);
