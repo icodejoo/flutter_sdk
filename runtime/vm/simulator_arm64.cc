@@ -1885,6 +1885,47 @@ struct CalloutContext {
 
 extern "C" void SimulatorFfiCalloutTrampoline(CalloutContext*);
 
+static bool IsBlrInstruction(Instr* instr) {
+  constexpr int32_t kRnMask = 0x1f << kRnShift;
+  return (instr->InstructionBits() & ~kRnMask) == BLR;
+}
+
+#if defined(HOST_ARCH_ARM64)
+// Where to continue after DoRedirectedFfiCall has made the call on the CPU:
+// past the blr that would otherwise make it again. Upstream always emits
+// `hlt #kSimulatorFfiRedirectCode ; blr x9`, and CallNativeThroughSafepoint
+// still does. FfiCallInstr's leaf path, in a DART_INCLUDE_SIMULATOR build, puts
+// the is_simulating_ guard between the two (il_arm64.cc):
+//
+//   hlt #0xca12 ; ldr tmp, [THR, #is_simulating_] ; cbz tmp, L
+//               ; brk #kCallFFIOnCPUCode ; L: blr x9
+//
+// (cbz is `cbnz tmp, +8 ; b L` with far branches). Resuming at hlt + 8 lands
+// on that cbz, which tests a register ClobberVolatileRegisters has just
+// randomised, so it falls into the brk.
+static uword FfiRedirectResumePc(uword hlt_pc) {
+  // At most ldr, cbnz, b, brk before the blr.
+  constexpr intptr_t kMaxGuardInstructions = 4;
+  for (intptr_t i = 1; i <= kMaxGuardInstructions + 1; i++) {
+    Instr* instr = Instr::At(hlt_pc + i * Instr::kInstrSize);
+    if (!IsBlrInstruction(instr)) continue;
+    if (i > 1) {
+      Instr* guard = Instr::At(hlt_pc + (i - 1) * Instr::kInstrSize);
+      if ((guard->InstructionBits() & ~kImm16Mask) != BRK ||
+          guard->Imm16Field() != Instr::kCallFFIOnCPUCode) {
+        FATAL("FFI redirect at 0x%" Px
+              ": blr at +%" Pd " is not preceded by brk #0x%x",
+              hlt_pc, i * Instr::kInstrSize, Instr::kCallFFIOnCPUCode);
+      }
+    }
+    return hlt_pc + (i + 1) * Instr::kInstrSize;
+  }
+  FATAL("FFI redirect at 0x%" Px ": no blr within %" Pd " instructions",
+        hlt_pc, kMaxGuardInstructions + 1);
+  return 0;
+}
+#endif  // defined(HOST_ARCH_ARM64)
+
 void Simulator::DoRedirectedFfiCall(Instr* instr) {
 #if !defined(HOST_ARCH_ARM64)
   FATAL("Unsupported FFI call");
@@ -1936,8 +1977,8 @@ void Simulator::DoRedirectedFfiCall(Instr* instr) {
     set_vregisterd(V2, 0, ctxt.double_arguments[2]);
     set_vregisterd(V3, 0, ctxt.double_arguments[3]);
 
-    // Skip over hlt and blr.
-    set_pc(saved_pc + 2 * Instr::kInstrSize);
+    // Skip over hlt and blr (and the simulator guard between them, if any).
+    set_pc(FfiRedirectResumePc(static_cast<uword>(saved_pc)));
   } else {
     // Coming via long jump from a throw. Continue to exception handler.
   }
@@ -1982,8 +2023,9 @@ const char* Simulator::NameOfSimToCpuHypercall(int32_t imm16) {
 // simulator, and when it says "already on the CPU" the br takes it directly.
 // Both arms therefore agree that the target lives in R16.
 //
-// Of the nine imm16 values in their block only kRunDartOnCPUCode is implemented
-// here; see the constants in constants_arm64.h for why.
+// Of the nine imm16 values in their block kRunDartOnCPUCode is implemented
+// here, and the two guards in front of a blr (kCallLeafRuntimeOnCPUCode,
+// kCallFFIOnCPUCode) carry on; see the constants in constants_arm64.h.
 bool Simulator::DecodeSimulatorToNativeTransition(Instr* instr) {
   const int32_t imm = instr->Imm16Field();
   if (imm < Instr::kFirstSimToCpuHypercallCode ||
@@ -1998,6 +2040,30 @@ bool Simulator::DecodeSimulatorToNativeTransition(Instr* instr) {
   // what the unguarded sequence did.
   if (imm == Instr::kCallLeafRuntimeOnCPUCode) {
     return true;
+  }
+  // kCallFFIOnCPUCode guards the blr of LeafRuntimeCallInstr and of
+  // FfiCallInstr's leaf path (il_arm64.cc); their handler takes the target
+  // from that blr and calls it on the CPU. Here neither needs that:
+  //  - LeafRuntimeCallInstr's target is a Thread leaf entry, i.e. a
+  //    RuntimeEntry::GetEntryPoint() redirection, so the simulated blr already
+  //    reaches the runtime natively (DoRedirectedCall) -- carry on, as for the
+  //    leaf-runtime guard above;
+  //  - FfiCallInstr's leaf path has hlt #kSimulatorFfiRedirectCode ahead of the
+  //    guard, and DoRedirectedFfiCall resumes past the blr, so it never gets
+  //    here.
+  // A blr to anything but a redirection would have the simulator interpret
+  // host code, so that is refused rather than carried on.
+  if (imm == Instr::kCallFFIOnCPUCode) {
+    Instr* call = Instr::At(reinterpret_cast<uword>(instr) + Instr::kInstrSize);
+    if (IsBlrInstruction(call) &&
+        Redirection::FunctionForRedirect(
+            static_cast<uword>(get_register(call->RnField()))) != 0) {
+      return true;
+    }
+    FATAL("%s at 0x%" Px ": next instruction 0x%08x is not a blr to a "
+          "simulator redirection; calling a native target on the CPU from "
+          "this hypercall is not implemented",
+          name, reinterpret_cast<uword>(instr), call->InstructionBits());
   }
   if (imm != Instr::kRunDartOnCPUCode) {
     FATAL("Simulator->CPU hypercall %s (brk #0x%x) is not implemented", name,
@@ -2036,11 +2102,31 @@ bool Simulator::DecodeSimulatorToNativeTransition(Instr* instr) {
   {
     SimulatorSetjmpBuffer buffer(this);
     if (!setjmp(buffer.buffer_)) {
+      Thread* const sim_thread =
+          (current_thr != nullptr) ? current_thr : Thread::Current();
+      const uword saved_on_cpu =
+          (sim_thread != nullptr) ? sim_thread->dart_state_is_on_cpu() : 0;
+      const uword saved_csp =
+          (sim_thread != nullptr) ? sim_thread->simulator_csp() : 0;
+      const bool was_simulating =
+          (sim_thread != nullptr && sim_thread->is_simulating() != 0);
+      if (sim_thread != nullptr) {
+        sim_thread->set_is_simulating(0);
+        sim_thread->set_dart_state_is_on_cpu(1);
+        sim_thread->set_simulator_csp(OSThread::GetCurrentStackPointer());
+      }
       const int64_t result =
           InvokeWithTHR(target, static_cast<uword>(thr_val),
                         static_cast<uword>(pp_val), a0, a1, a2, a3, a4, a5, a6,
                         a7);
       set_register(instr, R0, result);
+      if (sim_thread != nullptr) {
+        sim_thread->set_dart_state_is_on_cpu(saved_on_cpu);
+        sim_thread->set_simulator_csp(saved_csp);
+        if (was_simulating) {
+          sim_thread->set_is_simulating(1);
+        }
+      }
     }
     // else: a Dart exception was thrown out of the target; JumpToFrame has
     // already moved PC/SP/FP to the handler.

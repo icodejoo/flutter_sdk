@@ -247,18 +247,14 @@ void Thread::InitVMConstants() {
 
   // Shorebird: Thread+0x920 / +0x928, the safepoint slow paths of
   // CallNativeThroughSafepoint (Shorebird shape, see
-  // UseShorebirdCpuRuntimeCallShape) and SimulatorCallNativeThroughSafepoint.
-  // Their InitVMConstants fills both from its table of stub Code handles; the
-  // two slots it reads sit directly after ResumeOnCPU's and
-  // ResumeOnSimulator's, which in their stub declaration order (ours since
-  // F148) are SimulatorEnterSafepoint and SimulatorExitSafepoint. Until this
-  // change nothing wrote these fields, so SimulatorCallNativeThroughSafepoint's
-  // slow path called address 0.
+  // UseShorebirdCpuRuntimeCallShape), SimulatorCallNativeThroughSafepoint,
+  // and the arm64 FfiCallbackTrampoline inline safepoint slow path (F155).
+  // The entry points must be EnterSafepoint and ExitSafepoint: both execute
+  // natively on the CPU without triggering simulator brk traps.
   ASSERT(enter_safepoint_entry_point_ == 0);
   ASSERT(exit_safepoint_entry_point_ == 0);
-  enter_safepoint_entry_point_ =
-      StubCode::SimulatorEnterSafepoint().EntryPoint();
-  exit_safepoint_entry_point_ = StubCode::SimulatorExitSafepoint().EntryPoint();
+  enter_safepoint_entry_point_ = StubCode::EnterSafepoint().EntryPoint();
+  exit_safepoint_entry_point_ = StubCode::ExitSafepoint().EntryPoint();
 
 // Setup the thread specific reusable handles.
 #define REUSABLE_HANDLE_ALLOCATION(object)                                     \

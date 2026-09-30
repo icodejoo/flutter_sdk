@@ -123,10 +123,28 @@ static ObjectPtr InvokeDartCode(uword entry_point,
   stub = reinterpret_cast<uword>(ptrauth_sign_unauthenticated(
       reinterpret_cast<void*>(stub), ptrauth_key_function_pointer, 0));
 #endif
+#if defined(DART_INCLUDE_SIMULATOR)
+  // When running Dart natively on CPU in a simulator-enabled build,
+  // AOT runtime stubs (CallOnClangStack, JumpToFrame) expect:
+  // 1. Thread::dart_state_is_on_cpu_ == 1
+  // 2. Thread::simulator_csp_ points to the C stack
+  // 3. Thread::simulator_ is allocated
+  const uword saved_on_cpu = thread->dart_state_is_on_cpu();
+  const uword saved_sim_csp = thread->simulator_csp();
+  if (thread->simulator() == nullptr) {
+    thread->set_simulator(new Simulator());
+  }
+  thread->set_dart_state_is_on_cpu(1);
+  thread->set_simulator_csp(OSThread::GetCurrentStackPointer());
+#endif
   auto invoke = reinterpret_cast<invokestub>(stub);
   uword result =
       invoke(entry_point, static_cast<uword>(arguments_descriptor.ptr()),
              static_cast<uword>(arguments.ptr()), thread);
+#if defined(DART_INCLUDE_SIMULATOR)
+  thread->set_dart_state_is_on_cpu(saved_on_cpu);
+  thread->set_simulator_csp(saved_sim_csp);
+#endif
   return static_cast<ObjectPtr>(result);
 }
 
