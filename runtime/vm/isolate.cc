@@ -1944,6 +1944,15 @@ Isolate* Isolate::InitIsolate(const char* name_prefix,
 
   ASSERT(result != nullptr);
 
+#if defined(DART_INCLUDE_SIMULATOR)
+  // Shorebird CPU runtime-call stubs (CallOnClangStack, JumpToFrame) park Dart
+  // registers in Isolate::simulator_. Ensure a Simulator instance is allocated
+  // for every isolate even when Dart execution is native on the CPU.
+  if (result->simulator() == nullptr) {
+    result->set_simulator(new Simulator());
+  }
+#endif
+
 #if !defined(PRODUCT)
 // Initialize metrics.
 #define ISOLATE_METRIC_INIT(type, variable, name, unit)                        \
