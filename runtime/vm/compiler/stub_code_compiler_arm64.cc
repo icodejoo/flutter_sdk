@@ -2057,7 +2057,16 @@ static void GenerateDeoptimizationSequence(Assembler* assembler,
     bool is_lazy =
         (kind == kLazyDeoptFromReturn) || (kind == kLazyDeoptFromThrow);
     __ LoadImmediate(R1, is_lazy ? 1 : 0);
+#if defined(DART_INCLUDE_SIMULATOR)
+    // Shorebird guards both deopt leaf calls like the write barrier's: an
+    // is_simulating_ probe and a kCallLeafRuntimeOnCPUCode brk between the
+    // vm_tag store and the blr (3 words per call, 6 per deopt stub).
+    rt.Call(kDeoptimizeCopyFrameRuntimeEntry, 2,
+            dart::Thread::is_simulating_offset(),
+            Instr::kCallLeafRuntimeOnCPUCode);
+#else
     rt.Call(kDeoptimizeCopyFrameRuntimeEntry, 2);
+#endif
     // Result (R0) is stack-size (FP - SP) in bytes.
   }
 
@@ -2091,7 +2100,13 @@ static void GenerateDeoptimizationSequence(Assembler* assembler,
     LeafRuntimeScope rt(assembler,
                         /*frame_size=*/0,
                         /*preserve_registers=*/false);
+#if defined(DART_INCLUDE_SIMULATOR)
+    rt.Call(kDeoptimizeFillFrameRuntimeEntry, 1,
+            dart::Thread::is_simulating_offset(),
+            Instr::kCallLeafRuntimeOnCPUCode);
+#else
     rt.Call(kDeoptimizeFillFrameRuntimeEntry, 1);
+#endif
   }
   if (FLAG_target_thread_sanitizer) {
     __ mov(CALLEE_SAVED_TEMP, R0);                  // Frames created
@@ -4367,6 +4382,61 @@ void StubCodeCompiler::GenerateSubtypeNTestCacheStub(Assembler* assembler,
       });
 }
 
+#if defined(DART_INCLUDE_SIMULATOR)
+// Shorebird. JumpToFrame is entered from C++ (Exceptions::JumpToFrame) on the
+// CPU. Their runtime-call stubs park the CPU's callee-saved state in the
+// isolate simulator's register file and flip dart_state_is_on_cpu_ 1 -> 0 on
+// the way out to C++ (SIM_ENTER, F138); a normal return reloads it and flips
+// it back (SIM_RESTORE). An exception never returns through that path, so
+// their JumpToFrame performs the same reload-and-flip itself before it installs
+// the handler's pc/sp/fp.
+//
+// 21 instructions: 2 to reach Isolate::simulator_ from the Thread argument in
+// R3 (not THR, although the two are equal here), 13 to reload x15, x19-x30,
+// CSP and q8-q15 from the register file (reg n at n * 8, vreg n at
+// 0x100 + n * 16 -- the layout GenerateEnterSimulator already uses), and 6 to
+// assert dart_state_is_on_cpu_ == 0 and flip it. x26 comes back from the
+// register file as well, so the flip and everything after it use the THR that
+// was parked there. The sequence is the reload tail of GenerateEnterSimulator
+// without its leading `mov R10, R0`; it is kept separate so that stub's bytes
+// cannot move when this one changes.
+static void GenerateJumpToFrameReloadFromSimulator(Assembler* assembler) {
+  constexpr intptr_t kSimReg = 8;           // registers_[r]  == r * 8
+  constexpr intptr_t kSimVRegBase = 0x100;  // vregisters_[v] == 0x100 + v * 16
+  constexpr intptr_t kSimVReg = 16;
+
+  __ ldr(R10, Address(R3, target::Thread::isolate_offset()), kEightBytes);
+  __ ldr(R10, Address(R10, dart::Isolate::simulator_offset()), kEightBytes);
+
+  __ ldr(SPREG, Address(R10, 15 * kSimReg), kEightBytes);
+  __ ldp(R19, R20, Address::Pair(R10, 19 * kSimReg));
+  __ ldp(R21, R22, Address::Pair(R10, 21 * kSimReg));
+  __ ldp(R23, R24, Address::Pair(R10, 23 * kSimReg));
+  __ ldp(R25, R26, Address::Pair(R10, 25 * kSimReg));
+  __ ldp(R27, R28, Address::Pair(R10, 27 * kSimReg));
+  __ ldp(R29, R30, Address::Pair(R10, 29 * kSimReg));
+  __ ldr(TMP, Address(R10, 31 * kSimReg), kEightBytes);
+  __ mov(CSP, TMP);
+  __ fldp(V8, V9, Address::Pair(R10, kSimVRegBase + 8 * kSimVReg), kQWord);
+  __ fldp(V10, V11, Address::Pair(R10, kSimVRegBase + 10 * kSimVReg), kQWord);
+  __ fldp(V12, V13, Address::Pair(R10, kSimVRegBase + 12 * kSimVReg), kQWord);
+  __ fldp(V14, V15, Address::Pair(R10, kSimVRegBase + 14 * kSimVReg), kQWord);
+
+  // Entered with the Dart state parked in the simulator (flag 0); leave it on
+  // the CPU (flag 1). Entered in any other state traps.
+  Label was_parked;
+  __ ldr(TMP, Address(THR, dart::Thread::dart_state_is_on_cpu_offset()),
+         kEightBytes);
+  __ CompareImmediate(TMP, 0);
+  __ b(&was_parked, EQ);
+  __ brk(0);
+  __ Bind(&was_parked);
+  __ eori(TMP, TMP, Immediate(1));
+  __ str(TMP, Address(THR, dart::Thread::dart_state_is_on_cpu_offset()),
+         kEightBytes);
+}
+#endif  // defined(DART_INCLUDE_SIMULATOR)
+
 // Jump to a frame on the call stack.
 // LR: return address.
 // R0: program_counter.
@@ -4381,6 +4451,9 @@ void StubCodeCompiler::GenerateJumpToFrameStub() {
   ASSERT(kStackTraceObjectReg == R1);
   __ set_lr_state(compiler::LRState::Clobbered());
   __ mov(THR, R3);
+#if defined(DART_INCLUDE_SIMULATOR)
+  GenerateJumpToFrameReloadFromSimulator(assembler);
+#endif
   if (FLAG_target_thread_sanitizer) {
     Label again, done;
     __ mov(SP, CSP);
