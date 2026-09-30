@@ -288,7 +288,16 @@ class Simulator {
   bool ConditionallyExecute(Instr* instr);
 
   void DoRedirectedCall(Instr* instr);
-  void DoRedirectedFfiCall(Instr* instr);
+  // resume_pc == 0: continue past the blr after `instr` (the hlt).
+  void DoRedirectedFfiCall(Instr* instr, uword resume_pc = 0);
+
+  // Shorebird (F160): the target a simulated call to `dest` must take. The
+  // CPU-shape runtime-call stubs map to their Simulator* counterparts; any
+  // other address maps to itself. See the definition.
+  uword SimulatedStubFor(uword dest);
+  static constexpr intptr_t kNumCpuShapeStubs = 5;
+  uword cpu_shape_stub_entries_[kNumCpuShapeStubs] = {};
+  uword simulated_stub_entries_[kNumCpuShapeStubs] = {};
 
   // Shorebird's Simulator -> CPU hypercall block: a brk whose imm16 falls in
   // [Instr::kFirstSimToCpuHypercallCode, Instr::kLastSimToCpuHypercallCode].
