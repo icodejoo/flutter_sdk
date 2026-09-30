@@ -654,6 +654,7 @@ void StubCodeCompiler::GenerateLoadFfiCallbackMetadataRuntimeFunction(
 }
 
 void StubCodeCompiler::GenerateFfiCallbackTrampolineStub() {
+#error FHP-REBASE-TODO(0186): Port F155 inline dispatch to the 8-slot callback frame and group metadata ABI
   Label body;
 
   // Padding for ubsan target function pointer validation
