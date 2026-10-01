@@ -2171,6 +2171,23 @@ bool Simulator::DecodeSimulatorToNativeTransition(Instr* instr) {
         // keeps tripping this native-call trap), it marches the real CSP
         // down with zero margin checked, and eventually collides with the
         // thread's stack guard page. Refuse rather than silently corrupt.
+        // F162 follow-up (independent falsification pass, see
+        // shorebird_sim_to_cpu_test.cc ShorebirdSimToCpu_DeepRecursion_*):
+        // this commit's own message says "against sim->overflow_stack_limit()",
+        // but the floor below is deliberately OSThread's, not sim's, and that
+        // is correct for this site -- it is NOT the same hazard shape as
+        // dart_entry.cc's reentry. GenerateTransitionDartToCpuIfNeededStub
+        // only reaches this brk while Thread::is_simulating_ is still true
+        // (its cbz tail-jumps directly, without a brk, once already on the
+        // CPU), so DecodeSimulatorToNativeTransition's kRunDartOnCPUCode arm
+        // is always entered from inside Simulator::Execute's C++ interpreter
+        // loop -- i.e. on the real OS C stack, not on Simulator's own
+        // heap-allocated stack buffer. Swapping this floor to
+        // sim->overflow_stack_limit() was tried empirically and FATALs
+        // spuriously at a depth (2000) the OSThread floor passes cleanly,
+        // because sim->overflow_stack_limit() names an address range
+        // entirely disjoint from current_csp here. The commit message is the
+        // thing that was wrong, not the code.
         OSThread* os_thread = OSThread::Current();
         const uword current_csp = OSThread::GetCurrentStackPointer();
         const uword floor =
