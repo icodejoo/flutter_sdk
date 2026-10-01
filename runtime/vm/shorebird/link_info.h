@@ -5,6 +5,7 @@
 #ifndef RUNTIME_VM_SHOREBIRD_LINK_INFO_H_
 #define RUNTIME_VM_SHOREBIRD_LINK_INFO_H_
 
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -108,11 +109,25 @@ struct FieldInfo {
 // Not a ZoneObject -- see the note on ClassTableLinkInfo.
 class FieldTableLinkInfo {
  public:
+  // Their constructor also builds a hash -> id index (a std::map at +0x20,
+  // node value at +0x38, built inline in make_unique<FieldTableLinkInfo> at
+  // 0x100194e30..0x100195168: find, insert only if absent -- first wins).
   FieldTableLinkInfo(std::vector<FieldInfo> fields, intptr_t max_field_id)
-      : fields_(std::move(fields)), max_field_id_(max_field_id) {}
+      : fields_(std::move(fields)), max_field_id_(max_field_id) {
+    for (const FieldInfo& field : fields_) {
+      id_by_hash_.emplace(field.hash, field.id);
+    }
+  }
 
   const std::vector<FieldInfo>& fields() const { return fields_; }
   intptr_t max_field_id() const { return max_field_id_; }
+
+  // The base field id recorded for `hash`, or -1 if the base has none.
+  // Consulted by FieldTable::Register (their 0x1000b6f18..0x1000b7070).
+  intptr_t LookupFieldId(const std::string& hash) const {
+    auto it = id_by_hash_.find(hash);
+    return it == id_by_hash_.end() ? -1 : it->second;
+  }
 
   // count, { id, name, hash }, max_field_id -- the scalar is again a trailer.
   // WriteToStream is the real encoder; see the note on ClassTableLinkInfo.
@@ -123,6 +138,7 @@ class FieldTableLinkInfo {
  private:
   std::vector<FieldInfo> fields_;
   intptr_t max_field_id_;
+  std::map<std::string, intptr_t> id_by_hash_;
 };
 
 // Link information describing one dispatch-table selector row.
