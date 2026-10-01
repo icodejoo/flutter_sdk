@@ -128,7 +128,19 @@ static ObjectPtr InvokeDartCode(uword entry_point,
   const uword saved_on_cpu = thread->dart_state_is_on_cpu();
   const uword saved_sim_csp = thread->simulator_csp();
   if (thread->isolate()->simulator() == nullptr) {
-    thread->isolate()->set_simulator(new Simulator());
+    Simulator* new_sim = new Simulator();
+    thread->isolate()->set_simulator(new_sim);
+    // Simulator::Current() is the only other place a per-isolate Simulator
+    // is allocated, and it applies a vmcode patch registered before the
+    // first Dart entry (Dart_ShorebirdLoadVmcode). CPU-shape execution never
+    // reaches Simulator::Current(), so without this call the pending patch
+    // was silently dropped (F161/F174). ApplyPendingVmcodeIfNeeded is a
+    // no-op when nothing is pending or it already ran.
+    Simulator::ApplyPendingVmcodeIfNeeded(
+        new_sim, reinterpret_cast<uword>(thread->isolate()
+                                             ->group()
+                                             ->source()
+                                             ->snapshot_instructions));
   }
   thread->set_dart_state_is_on_cpu(1);
   Simulator* sim = thread->isolate()->simulator();
