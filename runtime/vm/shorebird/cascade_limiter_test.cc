@@ -163,6 +163,24 @@ UNIT_TEST_CASE(CascadeLimiter_EntriesAscendByHashAndIndexIsDense) {
   }
 }
 
+// An empty hash drops the node from the table (the eligibility filter their
+// cut-set walk applies), and `origin` names the node behind each emitted entry.
+UNIT_TEST_CASE(CascadeLimiter_EntriesDropEmptyHashesAndReportOrigin) {
+  const std::vector<int64_t> sizes = {12, 16, 20};
+  const std::vector<std::string> hashes = {"cc", "", "bb"};
+  std::vector<int64_t> origin;
+  const auto entries =
+      CascadeLimiter::BuildEntries({0, 1, 2}, sizes, hashes, &origin);
+  EXPECT_EQ(2u, entries.size());
+  EXPECT_STREQ("bb", entries[0].hash.c_str());
+  EXPECT_STREQ("cc", entries[1].hash.c_str());
+  EXPECT_EQ(2u, origin.size());
+  EXPECT_EQ(2, origin[0]);
+  EXPECT_EQ(0, origin[1]);
+  EXPECT_EQ(0, entries[0].index);
+  EXPECT_EQ(1, entries[1].index);
+}
+
 UNIT_TEST_CASE(CascadeLimiter_WriteEntriesEncodesTheContainerExactly) {
   // DDTable := count:u, { hash:str, index:u, size:u } * count, written with
   // Dart's WriteStream: unsigned varints terminate at >= 0x80, characters are

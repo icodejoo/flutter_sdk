@@ -129,11 +129,35 @@ std::vector<int64_t> CascadeLimiter::Run(
 std::vector<CascadeLimiterEntry> CascadeLimiter::BuildEntries(
     const std::vector<int64_t>& selected,
     const std::vector<int64_t>& sizes,
-    const std::vector<std::string>& hashes) {
+    const std::vector<std::string>& hashes,
+    std::vector<int64_t>* origin) {
+  // The sort's INPUT order is not `selected`'s order. Their cut set is a
+  // std::unordered_set<long> (the emplace at 0x10024f068, one per node as the
+  // visit order cuts it), and the entry vector is filled by walking that set's
+  // node list (0x10024f0d0-0x10024f104: key at node+0x10, then hashes[key] and
+  // sizes[key]). So the entries reach the sort in the set's iteration order.
+  // That decides which of two equal-hash nodes lands at which position --
+  // measured: building them in `selected` order instead swaps the positions of
+  // five equal-hash pairs on prog (205 caller links name the wrong slot), while
+  // the table bytes stay identical either way. Insert in `selected` order and
+  // never reserve(): the bucket-count history is the order.
+  //
+  // `selected` must therefore be EVERY cut node, eligible or not, since the
+  // ineligible ones occupy the same set; see the caller in
+  // analyze_snapshot_api_impl.cc.
+  std::unordered_set<int64_t> cut;
+  for (int64_t v : selected) cut.insert(v);
+
   std::vector<CascadeLimiterEntry> entries;
-  entries.reserve(selected.size());
-  for (int64_t v : selected) {
-    entries.push_back(CascadeLimiterEntry{0, hashes[v], sizes[v]});
+  entries.reserve(cut.size());
+  // `index` carries the node through the sort, as their +0x00 field does: the
+  // caller-link writer at 0x10024facc reads it back out of the sorted array.
+  // The comparator never looks at it. An empty hash is the eligibility filter
+  // their walk applies here (see the header); the node stays in `cut`, so it
+  // still shapes the iteration order.
+  for (int64_t v : cut) {
+    if (hashes[v].empty()) continue;
+    entries.push_back(CascadeLimiterEntry{v, hashes[v], sizes[v]});
   }
   // Their comparator is a plain memcmp over the entry's std::string field --
   // std::string::compare inlined, with the short-string branch -- and nothing
@@ -151,7 +175,12 @@ std::vector<CascadeLimiterEntry> CascadeLimiter::BuildEntries(
             [](const CascadeLimiterEntry& a, const CascadeLimiterEntry& b) {
               return a.hash < b.hash;
             });
+  if (origin != nullptr) {
+    origin->clear();
+    origin->reserve(entries.size());
+  }
   for (size_t i = 0; i < entries.size(); i++) {
+    if (origin != nullptr) origin->push_back(entries[i].index);
     entries[i].index = static_cast<int64_t>(i);
   }
   return entries;

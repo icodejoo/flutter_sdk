@@ -1756,6 +1756,45 @@ std::vector<std::vector<intptr_t>> ShorebirdCallGraph(
   return callees;
 }
 
+// The per-entry callee list the DD caller links and the DD slot mapping index
+// into -- NOT the sorted, deduplicated set above, which is what the --shorebird
+// JSON prints.
+//
+// Their AnalyzeFunctions (0x1002505a8) fills FunctionAnalysisData+0x70 from the
+// edge list SubgraphHasher records at +0x1d8: AccumulateRecursive pushes
+// {IndexOf(branch pc), IndexOf(target)} at 0x100196900 for every branch that
+// leaves the entry and lands inside one (both IndexOf calls must be != -1), at
+// every depth of the walk, then recurses. AnalyzeFunctions keeps the edges whose
+// source is the root (0x100250ee8: `cmp x8, x26`) and push_backs their targets
+// in recording order (0x100250f00). A source equals the root only for the
+// root's own instructions -- the per-root visited set admits it once -- so this
+// is one element per external branch of the entry, in instruction order,
+// duplicates kept.
+//
+// A DDCallerLink's third field is a position in THIS list, and the slot mapping
+// reads callees[caller][position] back out of it, so the list has to be the
+// same one or every vote lands on the wrong target.
+//
+// The branches come from `classified`'s kCall steps, the same ones the self
+// hash numbers as ExternalBranchTargetIndex -- so the skip window after a pool
+// load (F135) and the conditional forms (F143) apply here exactly as they do
+// there.
+std::vector<std::vector<intptr_t>> ShorebirdOrderedCallees(
+    const std::vector<CodeEntry>& codes,
+    const std::vector<ShorebirdCodeFacts>& facts) {
+  const intptr_t n = static_cast<intptr_t>(codes.size());
+  std::vector<std::vector<intptr_t>> callees(n);
+  for (intptr_t u = 0; u < n; u++) {
+    for (const ShorebirdClassifiedStep& step : facts[u].classified) {
+      if (step.tag != ShorebirdClassifiedStep::kCall) continue;
+      const intptr_t v =
+          ShorebirdEntryContaining(codes, codes[u].offset + step.value);
+      if (v >= 0) callees[u].push_back(v);
+    }
+  }
+  return callees;
+}
+
 // Shorebird's subgraph_hash, one per entry.
 //
 // Recovered from their analyze_snapshot rather than guessed. SubgraphHasher
@@ -2199,10 +2238,20 @@ void Dart_DumpClassTableAsJson(const Dart_SnapshotAnalyzerInformation& info,
 // for the other four parameters this follows the shape of the neighbouring
 // entry points in this file. Same class of known deviation as LinkOracle's
 // Install() and the DDFunctionIdentity class name.
+//
+// The output pairs are now both attributed: the first is the table, the second
+// the DD caller links, which main writes to --dd_caller_links (0x1000043b8) and
+// otherwise frees. The input (char const*, long) is --dd_table_data
+// (0x100004340, read with errors suppressed). It is not taken here: theirs
+// hands it to AnalyzeFunctions, and on two probes -- hello's own table and
+// prog's table passed to hello -- both outputs came out byte-identical to the
+// run without it, so whatever it changes is not visible in these two files.
 void Dart_ComputeDDTable(const Dart_SnapshotAnalyzerInformation& info,
                          int64_t max_bytes,
                          char** out,
-                         intptr_t* out_len) {
+                         intptr_t* out_len,
+                         char** caller_links_out,
+                         intptr_t* caller_links_len) {
   Thread* thread = Thread::Current();
   IsolateGroup* ig = thread->isolate_group();
   DARTSCOPE(thread);
@@ -2228,9 +2277,9 @@ void Dart_ComputeDDTable(const Dart_SnapshotAnalyzerInformation& info,
   const ShorebirdClassifiedHashes classified =
       ShorebirdSelfAndOpHashes(codes, facts);
   for (intptr_t i = 0; i < n; i++) {
-    // An empty hash is how CascadeLimiter::Run is told a node is ineligible;
-    // see the note in cascade_limiter.h. The other half of eligibility ("has a
-    // caller") it derives from the graph itself.
+    // An empty hash is how BuildEntries is told a node is ineligible; see the
+    // note in cascade_limiter.h. Run itself gets every node's hash: theirs cuts
+    // without looking at the kind and filters afterwards (0x10024f49c).
     if (ShorebirdHasIdentity(codes[i].name)) {
       hashes[i] = classified.self_hash[i];
     }
@@ -2244,16 +2293,346 @@ void Dart_ComputeDDTable(const Dart_SnapshotAnalyzerInformation& info,
     adjacency[u].insert(callees[u].begin(), callees[u].end());
   }
 
+  // ⚠️ The eligibility filter runs AFTER the greedy, not inside it. Their Run
+  // loop (0x10024ec4c-0x10024f070) asks only "has callers" and "cost > budget"
+  // before cutting into the set; the "[Optimized] or allocation stub" filter
+  // is applied while walking the cut set into entries (0x10024f49c: owner cid
+  // is Function or Class). So a type-test stub or an owner-less stub CAN be
+  // cut, stops the caller closures of everything behind it, and occupies a
+  // node in the cut set -- which reorders that set. Measured: filtering inside
+  // Run gave the same table bytes but 59 prog caller links with the wrong slot
+  // (equal-hash positions 92/93, 180/181, 249-251, 277-281); filtering after
+  // makes ddt and ddcl byte-identical to theirs at nine budgets (1 .. 100000)
+  // on hello and prog.
   const std::vector<int64_t> selected =
-      CascadeLimiter::Run(adjacency, sizes, hashes, n, max_bytes);
+      CascadeLimiter::Run(adjacency, sizes, classified.self_hash, n, max_bytes);
+  std::vector<int64_t> origin;
   const std::vector<CascadeLimiterEntry> entries =
-      CascadeLimiter::BuildEntries(selected, sizes, hashes);
+      CascadeLimiter::BuildEntries(selected, sizes, hashes, &origin);
 
   MallocWriteStream stream(/*initial_size=*/64 * KB);
   CascadeLimiter::WriteEntries(&stream, entries);
   *out_len = stream.bytes_written();
   *out = reinterpret_cast<char*>(malloc(*out_len));
   memcpy(*out, stream.buffer(), *out_len);
+
+  // The DD caller links, 0x10024fac8-0x1002502c4 in theirs.
+  //
+  // First a node -> table position map, filled from the SORTED entry array
+  // (0x10024fe5c stores the loop counter, i.e. the position, as the value; a
+  // repeated node keeps the last position). Then every entry u, in index order,
+  // and every position k of its ordered callee list: when callees[u][k] is a
+  // table node, one link {self_hash[u], position, k}. The hash is the caller's
+  // self_hash for every entry, not only the eligible ones -- FunctionAnalysisData
+  // +0x00 is filled for all of them -- so a stub calling into the table gets a
+  // link too.
+  //
+  // Wire format, from the writer at 0x1002500b0:
+  //     count:u, { caller_hash:str, dd_index:u, callee_position:u } * count
+  // The unordered_map<long, vector<long>> they build alongside (0x100250074) is
+  // not written; it is the dd_index -> links index the slot mapping rebuilds.
+  std::unordered_map<intptr_t, intptr_t> position_of;
+  for (size_t i = 0; i < origin.size(); i++) {
+    position_of[static_cast<intptr_t>(origin[i])] = static_cast<intptr_t>(i);
+  }
+  const std::vector<std::vector<intptr_t>> ordered =
+      ShorebirdOrderedCallees(codes, facts);
+  intptr_t link_count = 0;
+  for (intptr_t u = 0; u < n; u++) {
+    for (intptr_t target : ordered[u]) {
+      if (position_of.count(target) != 0) link_count++;
+    }
+  }
+  MallocWriteStream links(/*initial_size=*/64 * KB);
+  links.WriteUnsigned<intptr_t>(link_count);
+  for (intptr_t u = 0; u < n; u++) {
+    for (size_t k = 0; k < ordered[u].size(); k++) {
+      auto it = position_of.find(ordered[u][k]);
+      if (it == position_of.end()) continue;
+      WriteString(&links, classified.self_hash[u]);
+      links.WriteUnsigned<intptr_t>(it->second);
+      links.WriteUnsigned<intptr_t>(static_cast<intptr_t>(k));
+    }
+  }
+  *caller_links_len = links.bytes_written();
+  *caller_links_out = reinterpret_cast<char*>(malloc(*caller_links_len));
+  memcpy(*caller_links_out, links.buffer(), *caller_links_len);
+}
+
+namespace {
+
+// A bounds-checked reader for the varint streams the DD inputs use. Dart's
+// ReadStream checks its bounds with ASSERT, which Release and Product compile
+// out, so a truncated input would read past the buffer -- the failure mode the
+// research tree already recorded for their own parser (a 4-byte file driving a
+// terabyte reserve). This one refuses instead.
+//
+// Encoding is Dart's datastream: data bytes are 0..127 little-endian groups of
+// seven bits, and the final byte is >= 128, carrying (b - 128) for unsigned
+// values and (b - 192) for signed ones (kEndUnsignedByteMarker /
+// kEndByteMarker).
+class DDInputReader {
+ public:
+  DDInputReader(const char* data, intptr_t len)
+      : cur_(reinterpret_cast<const uint8_t*>(data)),
+        end_(reinterpret_cast<const uint8_t*>(data) + (data ? len : 0)) {}
+
+  intptr_t pending() const { return end_ - cur_; }
+
+  bool Unsigned(int64_t* value) { return Varint(128, value); }
+
+  // A DD string: length, then one SIGNED varint per character.
+  bool String(std::string* s) {
+    int64_t len;
+    if (!Unsigned(&len) || len < 0 || len > pending()) return false;
+    s->clear();
+    s->reserve(static_cast<size_t>(len));
+    for (int64_t i = 0; i < len; i++) {
+      int64_t c;
+      if (!Varint(192, &c)) return false;
+      s->push_back(static_cast<char>(c));
+    }
+    return true;
+  }
+
+  // `count` rows, each at least `min_row_bytes` long, must fit in what is
+  // left. Checked before anything is allocated for them.
+  bool Plausible(int64_t count, intptr_t min_row_bytes) const {
+    return count >= 0 && count <= pending() / min_row_bytes;
+  }
+
+ private:
+  bool Varint(int end_marker, int64_t* value) {
+    uint64_t r = 0;
+    for (int shift = 0; shift < 64; shift += 7) {
+      if (cur_ >= end_) return false;
+      const uint8_t b = *cur_++;
+      if (b > 127) {
+        *value = static_cast<int64_t>(
+            r | (static_cast<uint64_t>(static_cast<int64_t>(b) - end_marker)
+                 << shift));
+        return true;
+      }
+      r |= static_cast<uint64_t>(b) << shift;
+    }
+    return false;
+  }
+
+  const uint8_t* cur_;
+  const uint8_t* end_;
+};
+
+struct DDCallerLinkRow {
+  std::string caller_hash;
+  int64_t dd_index;
+  int64_t callee_position;
+};
+
+}  // namespace
+
+// Shorebird's --compute_dd_slot_mapping, 0x10025351c in theirs.
+//
+// ⚠️ The output is a DDSlotVoters stream, NOT a DDSlotMapping. Three pieces of
+// their code say so independently: the header is the DDSlotVoters magic and
+// version (0x10025502c stores 0xDDCA7E55, then kVersion -- a DDSlotMapping has
+// no header at all); each row's payload is written by two FunctionKey::
+// WriteToStream calls, 0x20 bytes apart (0x1002551d4 / 0x1002551e0), which is a
+// SlotVoter's caller_key and target_key; and the only vector-of-row type the
+// function instantiates is std::vector<dart::SlotVoter> (its
+// __throw_length_error at 0x100255534). gen_snapshot --dd_slot_mapping takes
+// either, by sniffing those four bytes.
+//
+// What it does, in their order:
+//
+//  1. Parse the table (DDTableLinkInfo::ReadFromStream). Only one number of it
+//     is used here: DDTableLinkInfo+0x68, which its constructor sets to
+//     max(entry.index) + 1 (0x1001947e0). Slots are 0 .. that - 1.
+//  2. Parse the caller links inline and index them by dd_index (0x100253988).
+//  3. AnalyzeFunctions(thread, nullptr) -- the parsed table is NOT passed
+//     (0x1002539c4 `mov x2, #0x0`) -- for every entry's self_hash and ordered
+//     callee list.
+//  4. If an identity buffer is present, parse it into index -> FunctionKey
+//     (a repeated index overwrites, 0x100253f5c) and expand it to one key per
+//     entry, zero where absent. With no identity every key is zero, every voter
+//     is dropped by step 6, and the output is the bare nine-byte header -- which
+//     is exactly what their binary emits when --dd_function_identity is omitted.
+//  5. Index entries by self_hash (unordered_map<string, vector<long>>, ascending
+//     entry index within a hash).
+//  6. For each slot in ascending order, for each link with that dd_index in
+//     link order, for each entry carrying the link's caller hash: target =
+//     callees[caller][link.callee_position]. Skip unless caller, position and
+//     target are all in range and neither key is all-zero (0x100254930-
+//     0x1002549f0). Each survivor is a SlotVoter{key(caller), key(target)}.
+//  7. A slot with at least one voter goes into an unordered_map keyed by slot,
+//     inserted in ascending slot order, and the stream is written in that map's
+//     iteration order. DDSlotVoters::AddVoter builds the same container the same
+//     way (operator[] on first voter, no reserve), so its WriteToStream emits the
+//     same order.
+//
+// ⚠️ DEVIATION, deliberate: theirs parses all three inputs with no bounds checks
+// (step 1 dereferences the parse result unconditionally). This returns false on
+// a truncated or malformed input instead of reading past it. Trailing bytes are
+// tolerated, as nothing in their reader can be seen to reject them.
+bool Dart_ComputeDDSlotMapping(const Dart_SnapshotAnalyzerInformation& info,
+                               const char* dd_table,
+                               intptr_t dd_table_len,
+                               const char* caller_links,
+                               intptr_t caller_links_len,
+                               const char* function_identity,
+                               intptr_t function_identity_len,
+                               char** out,
+                               intptr_t* out_len) {
+  *out = nullptr;
+  *out_len = 0;
+
+  // 1. The table: count, { hash:str, index:u, size:u } * count.
+  int64_t slot_count = 0;
+  {
+    DDInputReader r(dd_table, dd_table_len);
+    int64_t count;
+    if (!r.Unsigned(&count) || !r.Plausible(count, 3)) {
+      OS::PrintErr("Error: DD table: bad entry count\n");
+      return false;
+    }
+    std::string hash;
+    for (int64_t i = 0; i < count; i++) {
+      int64_t index, size;
+      if (!r.String(&hash) || !r.Unsigned(&index) || !r.Unsigned(&size)) {
+        OS::PrintErr("Error: DD table: truncated at entry %" Pd64 " of %" Pd64
+                     "\n",
+                     i, count);
+        return false;
+      }
+      if (index >= slot_count) slot_count = index + 1;
+    }
+  }
+
+  // 2. The caller links, and the dd_index -> link rows index.
+  std::vector<DDCallerLinkRow> links;
+  std::unordered_map<int64_t, std::vector<size_t>> links_for_slot;
+  {
+    DDInputReader r(caller_links, caller_links_len);
+    int64_t count;
+    if (!r.Unsigned(&count) || !r.Plausible(count, 3)) {
+      OS::PrintErr("Error: DD caller links: bad link count\n");
+      return false;
+    }
+    links.reserve(static_cast<size_t>(count));
+    for (int64_t i = 0; i < count; i++) {
+      DDCallerLinkRow row;
+      if (!r.String(&row.caller_hash) || !r.Unsigned(&row.dd_index) ||
+          !r.Unsigned(&row.callee_position)) {
+        OS::PrintErr("Error: DD caller links: truncated at link %" Pd64
+                     " of %" Pd64 "\n",
+                     i, count);
+        return false;
+      }
+      links_for_slot[row.dd_index].push_back(links.size());
+      links.push_back(std::move(row));
+    }
+  }
+
+  // 4 (parsed before 3 so a malformed file is refused before the analysis).
+  const bool have_identity =
+      function_identity != nullptr && function_identity_len >= 1;
+  std::unordered_map<int64_t, FunctionKey> identity;
+  if (have_identity) {
+    DDInputReader r(function_identity, function_identity_len);
+    int64_t count;
+    if (!r.Unsigned(&count) || !r.Plausible(count, 6)) {
+      OS::PrintErr("Error: DD function identity: bad row count\n");
+      return false;
+    }
+    for (int64_t i = 0; i < count; i++) {
+      int64_t index, lib, owner, offset, kind, sig;
+      if (!r.Unsigned(&index) || !r.Unsigned(&lib) || !r.Unsigned(&owner) ||
+          !r.Unsigned(&offset) || !r.Unsigned(&kind) || !r.Unsigned(&sig)) {
+        OS::PrintErr("Error: DD function identity: truncated at row %" Pd64
+                     " of %" Pd64 "\n",
+                     i, count);
+        return false;
+      }
+      FunctionKey key;
+      key.library_kernel_offset = static_cast<intptr_t>(lib);
+      key.owner_class_kernel_offset = static_cast<intptr_t>(owner);
+      key.kernel_offset = static_cast<intptr_t>(offset);
+      key.kind = static_cast<uint8_t>(kind);
+      key.signature_hash = static_cast<uint32_t>(sig);
+      identity[index] = key;
+    }
+  }
+
+  // 3. The analysis: self_hash and the ordered callee list per entry.
+  Thread* thread = Thread::Current();
+  IsolateGroup* ig = thread->isolate_group();
+  DARTSCOPE(thread);
+  const uintptr_t isolate_instr_base =
+      reinterpret_cast<uintptr_t>(info.snapshot_text);
+  std::vector<CodeEntry> codes;
+  {
+    SafepointReadRwLocker ml(thread, ig->program_lock());
+    CollectAllCodes(ig, isolate_instr_base, codes);
+  }
+  const intptr_t n = static_cast<intptr_t>(codes.size());
+  std::vector<ShorebirdCodeFacts> facts;
+  facts.reserve(n);
+  for (intptr_t i = 0; i < n; i++) {
+    facts.push_back(ComputeShorebirdCodeFacts(codes[i].payload, codes[i].size));
+  }
+  const ShorebirdClassifiedHashes classified =
+      ShorebirdSelfAndOpHashes(codes, facts);
+  const std::vector<std::vector<intptr_t>> callees =
+      ShorebirdOrderedCallees(codes, facts);
+
+  const FunctionKey kZeroKey = {0, 0, 0, 0, 0};
+  std::vector<FunctionKey> keys(n, kZeroKey);
+  for (intptr_t i = 0; i < n; i++) {
+    auto it = identity.find(i);
+    if (it != identity.end()) keys[i] = it->second;
+  }
+  auto is_zero = [](const FunctionKey& k) {
+    return k.library_kernel_offset == 0 && k.owner_class_kernel_offset == 0 &&
+           k.kernel_offset == 0 && k.kind == 0 && k.signature_hash == 0;
+  };
+
+  // 5.
+  std::unordered_map<std::string, std::vector<intptr_t>> entries_with_hash;
+  for (intptr_t i = 0; i < n; i++) {
+    if (classified.self_hash[i].empty()) continue;
+    entries_with_hash[classified.self_hash[i]].push_back(i);
+  }
+
+  // 6 and 7.
+  DDSlotVoters voters;
+  for (int64_t slot = 0; slot < slot_count; slot++) {
+    auto rows = links_for_slot.find(slot);
+    if (rows == links_for_slot.end()) continue;
+    for (size_t row_index : rows->second) {
+      const DDCallerLinkRow& link = links[row_index];
+      auto callers = entries_with_hash.find(link.caller_hash);
+      if (callers == entries_with_hash.end()) continue;
+      for (intptr_t caller : callers->second) {
+        if (caller < 0 || caller >= n) continue;
+        const int64_t pos = link.callee_position;
+        if (pos < 0 ||
+            pos >= static_cast<int64_t>(callees[caller].size())) {
+          continue;
+        }
+        const intptr_t target = callees[caller][pos];
+        if (target < 0 || target >= n) continue;
+        if (is_zero(keys[caller]) || is_zero(keys[target])) continue;
+        voters.AddVoter(static_cast<intptr_t>(slot), keys[caller],
+                        keys[target]);
+      }
+    }
+  }
+
+  MallocWriteStream stream(/*initial_size=*/1 * KB);
+  voters.WriteToStream(&stream);
+  *out_len = stream.bytes_written();
+  *out = reinterpret_cast<char*>(malloc(*out_len));
+  memcpy(*out, stream.buffer(), *out_len);
+  return true;
 }
 
 // flutter_hot_patcher: Shorebird's GetObjectPoolLinkInfo(Thread*),

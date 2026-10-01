@@ -35,13 +35,15 @@ namespace dart {
 // against their own artifact at seventeen budgets by `dd_table_model.py`.
 //
 // ⚠️ ONE INTERFACE DETAIL IS OURS, NOT THEIRS. Their signature carries no
-// eligibility argument, and where they apply the kind predicate ("[Optimized]
-// or allocation stub") is not established. We encode it in `hashes`: a node
-// whose hash is EMPTY is ineligible. That is the least invented encoding
-// available -- the hash is literally what an entry consists of, so a node
-// without one cannot be an entry -- but it is a choice, and it is flagged here
-// rather than passed off as recovered. The other half of eligibility, "has at
-// least one caller", is derivable from `callees` and is derived.
+// eligibility argument. Where they apply the kind predicate ("[Optimized] or
+// allocation stub") IS now established (2026-10-01): after Run, while walking
+// the cut set into entries (0x10024f49c) -- Run cuts stubs too. So Run is
+// handed every node's real hash, and the predicate is encoded in the `hashes`
+// passed to BuildEntries: a node whose hash is EMPTY there is dropped from the
+// table but still counts as cut. Run's own empty-hash test is kept for callers
+// that want the old in-greedy filter; with every hash non-empty it never fires.
+// The other half of eligibility, "has at least one caller", is derivable from
+// `callees` and is derived.
 struct CascadeLimiterEntry {
   // Layout read off the swap code in their `__sort3` (sizeof == 0x28):
   //   long /* +0x00 */ ; std::string /* +0x08 */ ; long /* +0x20 */ ;
@@ -117,10 +119,18 @@ class CascadeLimiter {
   // Emission: ascending by hash, `index` dense 0..n-1 afterwards. Written with
   // Dart's own WriteStream as
   //     DDTable := count:u, { hash:str, index:u, size:u } * count
+  //
+  // `origin`, when given, receives the node index each emitted entry came
+  // from: origin[i] is the node behind entries[i]. The DD caller links key on
+  // exactly that pairing (their link writer maps node -> position in this
+  // sorted array), and it is the one thing the dense `index` throws away.
+  // Ties in `hash` make it observable: hello carries two entries with the same
+  // hash, so which node lands at which position is the sort's trajectory.
   static std::vector<CascadeLimiterEntry> BuildEntries(
       const std::vector<int64_t>& selected,
       const std::vector<int64_t>& sizes,
-      const std::vector<std::string>& hashes);
+      const std::vector<std::string>& hashes,
+      std::vector<int64_t>* origin = nullptr);
 
   static void WriteEntries(BaseWriteStream* stream,
                            const std::vector<CascadeLimiterEntry>& entries);
