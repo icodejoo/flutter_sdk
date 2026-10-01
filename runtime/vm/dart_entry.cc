@@ -131,11 +131,9 @@ static ObjectPtr InvokeDartCode(uword entry_point,
   // 3. Thread::simulator_ is allocated
   const uword saved_on_cpu = thread->dart_state_is_on_cpu();
   const uword saved_sim_csp = thread->simulator_csp();
-  if (thread->simulator() == nullptr) {
-    thread->set_simulator(new Simulator());
-  }
+  // F174: first entry must apply any vmcode registered before Dart startup.
+  Simulator* sim = Simulator::Current();
   thread->set_dart_state_is_on_cpu(1);
-  Simulator* sim = thread->isolate()->simulator();
   Simulator::ClangCallSavedState saved_sim_state;
   sim->SaveClangState(&saved_sim_state);
   if (saved_sim_csp == 0) {
