@@ -627,7 +627,7 @@ NO_SANITIZE_SAFE_STACK  // This function manipulates the safestack pointer.
   // exception object in the kExceptionObjectReg register and the stacktrace
   // object (may be raw null) in the kStackTraceObjectReg register.
 
-  if (FLAG_use_simulator && thread->is_simulating() != 0) {
+  if (FLAG_use_simulator) {
     Simulator::Current()->JumpToFrame(program_counter, stack_pointer,
                                       frame_pointer, thread);
     UNREACHABLE();
