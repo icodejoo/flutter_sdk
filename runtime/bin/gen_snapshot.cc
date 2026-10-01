@@ -918,7 +918,8 @@ static void InitializeShorebirdLinkData() {
 static void CreateAndWritePrecompiledSnapshot() {
   ASSERT(IsSnapshottingForPrecompilation());
 
-  InitializeShorebirdLinkData();
+  // Shorebird link data is loaded in main(), before Dart_Initialize; see the
+  // comment there.
 
   if (snapshot_kind == kFfiCallbackStub) {
     File* file = OpenFile(ffi_callback_stub_filename);
@@ -1216,6 +1217,18 @@ int main(int argc, char** argv) {
     Syslog::PrintErr("Setting VM flags failed: %s\n", error);
     free(error);
     return kErrorExitCode;
+  }
+
+  // Their _main reads every link-data file right after Dart_SetVMFlags and
+  // before Dart_Initialize (0x10000d374..0x10000d550, then Dart_Initialize at
+  // 0x10000d6a4). The order is load-bearing for --base_ft_link_data: field ids
+  // are assigned by FieldTable::Register while the kernel is loaded, long
+  // before precompilation starts, so loading the base field table any later
+  // (we used to do it in CreateAndWritePrecompiledSnapshot) means it is never
+  // consulted. Doing it here also keeps both AOT snapshot paths on the same
+  // linker state, which is what the old call site was for.
+  if (IsSnapshottingForPrecompilation()) {
+    InitializeShorebirdLinkData();
   }
 
   Dart_InitializeParams init_params;

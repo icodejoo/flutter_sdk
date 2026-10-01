@@ -12,6 +12,7 @@
 #include "vm/class_id.h"
 #include "vm/globals.h"
 #include "vm/growable_array.h"
+#include "vm/shorebird/field_hasher.h"
 #include "vm/tagged_pointer.h"
 
 namespace dart {
@@ -121,6 +122,12 @@ class FieldTable {
   // Whether this field table is ready to use by e.g. registering new static
   // fields.
   bool is_ready_to_use_ = false;
+
+  // flutter_hot_patcher: their FieldTable carries a FieldHasher at +0x40
+  // (`add x1, x19, #0x40` before DuplicateAwareHash in their
+  // FieldTable::Register, 0x1000b6f18). Per table, so duplicate counting
+  // restarts for each table exactly as the base dump's own hasher did.
+  FieldHasher shorebird_hasher_;
 
   DISALLOW_COPY_AND_ASSIGN(FieldTable);
 };

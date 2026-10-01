@@ -12,6 +12,8 @@
 #include "vm/object_graph.h"
 #include "vm/object_store.h"
 #include "vm/raw_object.h"
+#include "vm/shorebird/link_info.h"
+#include "vm/shorebird/linker.h"
 #include "vm/visitor.h"
 
 namespace dart {
@@ -59,18 +61,63 @@ bool FieldTable::Register(const Field& field, intptr_t expected_field_id) {
 
   if (free_head_ < 0) {
     bool grown_backing_store = false;
-    if (top_ == capacity_) {
-      const intptr_t new_capacity = capacity_ + kCapacityIncrement;
-      Grow(new_capacity);
+
+    // flutter_hot_patcher: Shorebird's field-table linking. Transcribed from
+    // their FieldTable::Register (0x1000b6e9c..0x1000b7130), which inlines
+    // ShorebirdLinker::shared() and reads base_field_table_ (+0x30):
+    //   - on the first registration into an empty table, reserve every id the
+    //     base used: Grow(trunc(max_field_id / 256) * 256 + 256), top_ =
+    //     max_field_id + 1;
+    //   - a field whose DuplicateAwareHash is in the base takes the base's id
+    //     (top_ is not advanced -- the id is already below it);
+    //   - anything else falls through to append-at-top_.
+    // Without --base_ft_link_data base_field_table() is null and this is the
+    // upstream path unchanged.
+    const FieldTableLinkInfo* base =
+        ShorebirdLinker::shared()->base_field_table();
+    if (base != nullptr) {
+      if (capacity_ == 0) {
+        const intptr_t max_field_id = base->max_field_id();
+        Grow((max_field_id / kCapacityIncrement) * kCapacityIncrement +
+             kCapacityIncrement);
+        top_ = max_field_id + 1;
+        grown_backing_store = true;
+      }
+      if (expected_field_id == -1) {
+        const intptr_t base_id =
+            base->LookupFieldId(shorebird_hasher_.DuplicateAwareHash(field));
+        if (base_id != -1) {
+          // Theirs has no bound check here; the reservation above makes it
+          // unnecessary in the gen_snapshot flow. Kept as a guard only, so a
+          // table that was already populated before the base was supplied
+          // cannot write past table_.
+          if (base_id >= capacity_) {
+            Grow(base_id + kCapacityIncrement);
+            grown_backing_store = true;
+          }
+          field.set_field_id(base_id);
+          table_[base_id] = Object::sentinel().ptr();
+          if (base_id >= top_) top_ = base_id + 1;
+          return grown_backing_store;
+        }
+      }
+    }
+
+    // Theirs takes expected_field_id as the slot when given (upstream only
+    // asserts it equals top_), and bumps top_ only when the slot is top_.
+    ASSERT(base != nullptr || expected_field_id == -1 ||
+           expected_field_id == top_);
+    const intptr_t id = expected_field_id == -1 ? top_ : expected_field_id;
+    if (id == capacity_) {
+      Grow(id + kCapacityIncrement);
       grown_backing_store = true;
     }
 
-    ASSERT(top_ < capacity_);
-    ASSERT(expected_field_id == -1 || expected_field_id == top_);
-    field.set_field_id(top_);
-    table_[top_] = Object::sentinel().ptr();
+    ASSERT(id < capacity_);
+    field.set_field_id(id);
+    table_[id] = Object::sentinel().ptr();
 
-    ++top_;
+    if (id == top_) ++top_;
     return grown_backing_store;
   }
 
