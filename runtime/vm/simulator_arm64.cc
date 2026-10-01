@@ -2153,7 +2153,30 @@ bool Simulator::DecodeSimulatorToNativeTransition(Instr* instr) {
       if (sim_thread != nullptr) {
         sim_thread->set_is_simulating(0);
         sim_thread->set_dart_state_is_on_cpu(1);
-        sim_thread->set_simulator_csp(OSThread::GetCurrentStackPointer());
+        // Same hazard as dart_entry.cc's InvokeDartCode reentry (F162): this
+        // escape sets simulator_csp_ to the real OS C stack pointer *right
+        // now*, and the native call it is about to make (InvokeWithTHR,
+        // which in turn runs CallOnClangStack-generated stubs) will treat
+        // that as the base of a C frame. If this escape is hit repeatedly
+        // by deep recursion (e.g. a self-recursive noSuchMethod chain that
+        // keeps tripping this native-call trap), it marches the real CSP
+        // down with zero margin checked, and eventually collides with the
+        // thread's stack guard page. Refuse rather than silently corrupt.
+        OSThread* os_thread = OSThread::Current();
+        const uword current_csp = OSThread::GetCurrentStackPointer();
+        const uword floor =
+            (os_thread != nullptr) ? os_thread->overflow_stack_limit() : 0;
+        if (os_thread != nullptr && current_csp < floor) {
+          FATAL(
+              "F162: CPU-shape native-call escape would set simulator_csp_ "
+              "at or below the real OS C stack floor (current_csp=0x%" Pp
+              ", overflow_stack_limit=0x%" Pp
+              "). This indicates runaway recursion through this escape "
+              "under CPU-shape execution. Aborting to avoid silent stack "
+              "corruption instead of crashing at an unrelated address.",
+              current_csp, floor);
+        }
+        sim_thread->set_simulator_csp(current_csp);
       }
       const int64_t result =
           InvokeWithTHR(target, static_cast<uword>(thr_val),
