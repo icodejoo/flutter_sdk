@@ -60,10 +60,37 @@ void Dart_DumpBlobs(const Dart_SnapshotAnalyzerInformation& info,
 // --dd_max_bytes, whose default their own error message names as 10000. The one
 // place this deviates from their exported signature is spelled out at the
 // definition in analyze_snapshot_api_impl.cc.
+//
+// The second output pair is the DD caller links: one row per call from any
+// function into a DD table entry, which their --dd_caller_links writes when it
+// is given alongside --compute_dd_table. Their own binary computes it on every
+// --compute_dd_table run and frees it unwritten when the flag is absent.
 void Dart_ComputeDDTable(const Dart_SnapshotAnalyzerInformation& info,
                          int64_t max_bytes,
                          char** out,
-                         intptr_t* out_len);
+                         intptr_t* out_len,
+                         char** caller_links_out,
+                         intptr_t* caller_links_len);
+
+// flutter_hot_patcher: Shorebird's --compute_dd_slot_mapping. Their symbol is
+//   Dart_ComputeDDSlotMapping(char const*, long, char const*, long,
+//                             char const*, long, char**, long*)
+// and the three inputs are, in that order, the DD table (--dd_table_data), the
+// DD caller links (--dd_caller_links) and the DD function identity
+// (--dd_function_identity, may be null). The output is a DDSlotVoters stream,
+// the format gen_snapshot --dd_slot_mapping sniffs for.
+//
+// Returns false, leaving *out null, when an input does not parse. Theirs has
+// no such path -- its readers run unguarded -- see the definition.
+bool Dart_ComputeDDSlotMapping(const Dart_SnapshotAnalyzerInformation& info,
+                               const char* dd_table,
+                               intptr_t dd_table_len,
+                               const char* caller_links,
+                               intptr_t caller_links_len,
+                               const char* function_identity,
+                               intptr_t function_identity_len,
+                               char** out,
+                               intptr_t* out_len);
 
 // flutter_hot_patcher: Shorebird's --dump_object_pool_link_data, the binary
 // ObjectPoolLinkInfo their linker consumes as --base_op_link_data /
