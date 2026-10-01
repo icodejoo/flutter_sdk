@@ -91,6 +91,21 @@ class Simulator {
   // Call on program start.
   static void Init();
 
+  struct ClangCallSavedState {
+    int64_t registers[kNumberOfCpuRegisters];
+    simd_value_t vregisters[kNumberOfVRegisters];
+  };
+
+  void SaveClangState(ClangCallSavedState* state) const {
+    memcpy(state->registers, registers_, sizeof(registers_));
+    memcpy(state->vregisters, vregisters_, sizeof(vregisters_));
+  }
+
+  void RestoreClangState(const ClangCallSavedState& state) {
+    memcpy(registers_, state.registers, sizeof(registers_));
+    memcpy(vregisters_, state.vregisters, sizeof(vregisters_));
+  }
+
   // flutter_hot_patcher A2: Shorebird-equivalent Simulator↔CPU link table.
   // Populated at patch load time from the .vmcode header.
   // Key: sim_offset (patch instruction offset), Value: cpu_offset (base instruction offset).

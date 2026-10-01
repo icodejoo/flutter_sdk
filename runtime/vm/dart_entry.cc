@@ -135,13 +135,22 @@ static ObjectPtr InvokeDartCode(uword entry_point,
     thread->set_simulator(new Simulator());
   }
   thread->set_dart_state_is_on_cpu(1);
-  thread->set_simulator_csp(OSThread::GetCurrentStackPointer());
+  Simulator* sim = thread->isolate()->simulator();
+  Simulator::ClangCallSavedState saved_sim_state;
+  sim->SaveClangState(&saved_sim_state);
+  if (saved_sim_csp == 0) {
+    thread->set_simulator_csp(sim->stack_base() - 0xd0);
+  } else {
+    uword current_csp = OSThread::GetCurrentStackPointer();
+    thread->set_simulator_csp(Utils::RoundDown(current_csp - 0xd0 - 0x100, 16));
+  }
 #endif
   auto invoke = reinterpret_cast<invokestub>(stub);
   uword result =
       invoke(entry_point, static_cast<uword>(arguments_descriptor.ptr()),
              static_cast<uword>(arguments.ptr()), thread);
 #if defined(DART_INCLUDE_SIMULATOR)
+  sim->RestoreClangState(saved_sim_state);
   thread->set_dart_state_is_on_cpu(saved_on_cpu);
   thread->set_simulator_csp(saved_sim_csp);
 #endif
