@@ -137,8 +137,64 @@ static ObjectPtr InvokeDartCode(uword entry_point,
   if (saved_sim_csp == 0) {
     thread->set_simulator_csp(sim->stack_base() - 0xd0);
   } else {
+    // Re-entry: InvokeDartCode is being called again while we are already
+    // executing Dart code natively on the CPU (e.g. a native runtime call
+    // triggers noSuchMethod dispatch, allocation, or an exception, which in
+    // turn calls back into Dart). CallOnClangStack() (see
+    // stub_code_compiler_arm64.cc) will move the *real* ARM64 CSP register
+    // down to whatever we store here and build a genuine C stack frame of
+    // kSimCFrameSize (0xd0) bytes there, plus it needs kSimVRegBase (0x100)
+    // bytes of headroom below that for its vregister spill area. So every
+    // level of Dart recursion that re-enters this path consumes real OS
+    // stack -- carving out this margin unconditionally (as this code used
+    // to do) has no check against how much real OS stack is actually left.
+    // Sufficiently deep recursion (e.g. a self-recursive noSuchMethod call
+    // chain) drives the real stack pointer below the thread's guard page
+    // and crashes with a SIGSEGV/SIGBUS at a bogus address -- not a
+    // diagnosable Dart-level StackOverflow (F162).
+    //
+    // Simply enlarging the magic constants does not fix this: it only
+    // delays the collision to a greater recursion depth. Instead, check
+    // that stepping the CSP down by this margin still leaves us above the
+    // floor of the buffer CallOnClangStack() actually runs on.
+    //
+    // That floor is NOT the OS thread's native pthread stack bounds: by
+    // the time this reentry runs, CallOnClangStack() has already pointed
+    // the real ARM64 CSP register at Simulator's own heap-allocated stack
+    // buffer (sim->stack_base() downwards -- see Simulator::Simulator()),
+    // so OSThread::GetCurrentStackPointer() here reads an address inside
+    // *that* buffer, not the OS thread's native stack. The buffer's own
+    // low-water mark is sim->overflow_stack_limit() (confirmed empirically:
+    // comparing against OSThread::Current()->overflow_stack_limit() instead
+    // let every reentry report "margin_ok" right up to the real SIGSEGV,
+    // because the two address ranges are disjoint).
+    //
+    // TODO(F162 follow-up): ideally this should raise a recoverable Dart
+    // StackOverflow exception instead of aborting the process. Doing that
+    // safely from this exact spot -- before invokestub is called, with no
+    // Dart frame or safepoint state established for this reentry yet, and
+    // InvokeDartCode's two callers not uniformly prepared to propagate an
+    // Error object from here -- is more invasive than fits in this change.
+    // FATAL() at least converts silent memory corruption (crash at a
+    // bogus address far from the actual cause) into an immediate,
+    // diagnosable abort at the actual point of collision.
     uword current_csp = OSThread::GetCurrentStackPointer();
-    thread->set_simulator_csp(Utils::RoundDown(current_csp - 0xd0 - 0x100, 16));
+    const uword kCpuShapeCsiMargin = 0xd0 + 0x100;
+    const uword floor = sim->overflow_stack_limit();
+    if (current_csp < floor || (current_csp - kCpuShapeCsiMargin) < floor) {
+      FATAL(
+          "F162: CPU-shape simulator_csp_ reentry would collide with the "
+          "real OS C stack floor (current_csp=0x%" Pp
+          ", margin=0x%" Pp ", overflow_stack_limit=0x%" Pp
+          "). This indicates runaway Dart recursion re-entering "
+          "InvokeDartCode (e.g. via noSuchMethod/allocation/exception "
+          "dispatch) under --no-use_simulator CPU-shape execution. "
+          "Aborting to avoid silent stack corruption instead of crashing "
+          "at an unrelated address.",
+          current_csp, kCpuShapeCsiMargin, floor);
+    }
+    thread->set_simulator_csp(
+        Utils::RoundDown(current_csp - kCpuShapeCsiMargin, 16));
   }
 #endif
   auto invoke = reinterpret_cast<invokestub>(stub);
