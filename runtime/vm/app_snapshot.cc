@@ -10395,7 +10395,13 @@ Deserializer::EntryPoints Deserializer::WrapCode(CodePtr code,
                reinterpret_cast<const void*>(base_entry),
                static_cast<size_t>(length)) == 0);
 #endif
-  return EntryPoints(payload_start, identity, payload_info);
+  // base_entry lives in the base app image, which is normally-executable
+  // memory -- not the PROT_READ-only patch payload that made identity the
+  // right call on the two misses above. So the B6 hazard (Sim->CPU wrapper
+  // handing the Simulator a PROT_READ address to execute natively) does not
+  // apply here; wrap base_entry instead of defaulting to identity on
+  // payload_start, so an unchanged function actually runs on the CPU.
+  return EntryPoints(base_entry, wrapper, payload_info);
 }
 
 // Shorebird. Their :941. Linking needs both halves: a table saying which patch
