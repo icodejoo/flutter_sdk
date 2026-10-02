@@ -275,7 +275,8 @@ ISOLATE_UNIT_TEST_CASE(ShorebirdSimToCpu_DeepRecursion_SiteReachable) {
 // takes the whole process down, which is the point: we want to see whether
 // that crash is a controlled FATAL (SIGABRT, Dart's FATAL calls abort()) or
 // an uncontrolled SIGSEGV/SIGBUS at an unrelated address.
-ISOLATE_UNIT_TEST_CASE(ShorebirdSimToCpu_DeepRecursion_ToFloor) {
+ISOLATE_UNIT_TEST_CASE_WITH_EXPECTATION(ShorebirdSimToCpu_DeepRecursion_ToFloor,
+                                        "Crash") {
   Simulator* sim = Simulator::Current();
   const uword target =
       reinterpret_cast<uword>(&ShorebirdTestDeepRecursiveNativeCaller);
