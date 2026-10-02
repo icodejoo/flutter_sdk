@@ -705,13 +705,26 @@ bool ReadFileIntoBuffer(const char* path, uint8_t** buf, intptr_t* size) {
   return true;
 }
 
-bool AtEnd(ReadStream* stream) {
-  return stream->PendingBytes() <= 0;
+// True only if a complete varint of at most `max_bytes` lies inside the
+// logical buffer: some byte in [current, end) terminates it (> 127, the stop
+// condition of ReadStream::Read for both signed and unsigned forms) within
+// `max_bytes`. The slack above keeps an overread inside the allocation in
+// Release, but ReadStream::ReadByte ASSERTs current_ < end_ in Debug, so a
+// truncated varint must be rejected before the read rather than read into the
+// slack.
+bool VarintFits(ReadStream* stream, intptr_t max_bytes) {
+  const uint8_t* p = stream->AddressOfCurrentPosition();
+  const intptr_t n = std::min(stream->PendingBytes(), max_bytes);
+  for (intptr_t i = 0; i < n; i++) {
+    if (p[i] > kMaxUnsignedDataPerByte) return true;
+  }
+  return false;
 }
 
-// Reads one unsigned varint, refusing to start a read at the end of the buffer.
+// Reads one unsigned varint, refusing any read that would run past the end of
+// the buffer.
 bool TryReadUnsigned(ReadStream* stream, intptr_t* out) {
-  if (AtEnd(stream)) return false;
+  if (!VarintFits(stream, 10)) return false;
   *out = stream->ReadUnsigned<intptr_t>();
   return true;
 }
@@ -737,7 +750,7 @@ bool TryReadString(ReadStream* stream, std::string* out) {
   out->clear();
   out->reserve(static_cast<size_t>(len));
   for (intptr_t i = 0; i < len; i++) {
-    if (AtEnd(stream)) return false;
+    if (!VarintFits(stream, 5)) return false;
     out->push_back(static_cast<char>(stream->Read<int32_t>()));
   }
   return true;
