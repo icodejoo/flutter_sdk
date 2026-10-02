@@ -10401,7 +10401,13 @@ Deserializer::EntryPoints Deserializer::WrapCode(CodePtr code,
   // handing the Simulator a PROT_READ address to execute natively) does not
   // apply here; wrap base_entry instead of defaulting to identity on
   // payload_start, so an unchanged function actually runs on the CPU.
+  // F178: iOS keeps identity until real-device verification (G3) settles the
+  // unretested 2026-09-03 claim (1f1e51ad16e) that InvokeWithTHR crashes there.
+#if defined(DART_HOST_OS_IOS)
+  return EntryPoints(payload_start, identity, payload_info);
+#else
   return EntryPoints(base_entry, wrapper, payload_info);
+#endif
 }
 
 // Shorebird. Their :941. Linking needs both halves: a table saying which patch
