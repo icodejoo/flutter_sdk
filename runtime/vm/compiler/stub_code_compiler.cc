@@ -2566,6 +2566,15 @@ void StubCodeCompiler::GenerateResumeStub() {
   __ Comment("Call runtime to throw exception or deopt");
   __ Bind(&call_runtime);
 
+#if defined(TARGET_ARCH_ARM64)
+  // Shorebird: the resume PC parked above is consumed only by the direct jump
+  // paths. Throwing into the suspended frame or lazily deoptimizing goes
+  // through the runtime instead, so release the slot here; otherwise the next
+  // resume on this thread finds it occupied and hits the breakpoint above.
+  __ StoreZero(Address(THR, dart::Thread::simulator_async_resume_pc_offset()),
+               kTemp);
+#endif
+
   __ LoadFromOffset(kStackTrace, FPREG, param_offset + 1 * target::kWordSize);
   static_assert((kStackTrace != CODE_REG) && (kStackTrace != PP),
                 "should not interfere");
