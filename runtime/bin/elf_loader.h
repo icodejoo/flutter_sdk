@@ -67,6 +67,19 @@ DART_EXPORT Dart_LoadedElf* Dart_LoadELF_Shorebird(
     const uint8_t** snapshot_instrs,
     int mode);
 
+/// Shorebird variant with both snapshot pairs and the mode parameter. This is
+/// what Shorebird's engine for this SDK version calls through the 8-argument
+/// Dart_LoadELF overload below.
+DART_EXPORT Dart_LoadedElf* Dart_LoadELF_ShorebirdWithVm(
+    const char* filename,
+    uint64_t file_offset,
+    const char** error,
+    const uint8_t** vm_snapshot_data,
+    const uint8_t** vm_snapshot_instrs,
+    const uint8_t** vm_isolate_data,
+    const uint8_t** vm_isolate_instrs,
+    int mode);
+
 /// Unloads an ELF object loaded through Dart_LoadELF{_Fd, _Memory}.
 ///
 /// Unlike dlclose(), this does not use reference counting.
@@ -115,6 +128,20 @@ inline Dart_LoadedElf* Dart_LoadELF(const char* filename,
                                      int mode) {
   return Dart_LoadELF_Shorebird(filename, file_offset, error,
                                  snapshot_data, snapshot_instrs, mode);
+}
+
+// Shorebird's engine for this SDK version: both snapshot pairs and the mode.
+inline Dart_LoadedElf* Dart_LoadELF(const char* filename,
+                                     uint64_t file_offset,
+                                     const char** error,
+                                     const uint8_t** vm_snapshot_data,
+                                     const uint8_t** vm_snapshot_instrs,
+                                     const uint8_t** vm_isolate_data,
+                                     const uint8_t** vm_isolate_instrs,
+                                     int mode) {
+  return Dart_LoadELF_ShorebirdWithVm(filename, file_offset, error,
+                                      vm_snapshot_data, vm_snapshot_instrs,
+                                      vm_isolate_data, vm_isolate_instrs, mode);
 }
 #endif  // __cplusplus
 
