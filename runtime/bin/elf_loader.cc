@@ -5,6 +5,7 @@
 #include "bin/elf_loader.h"
 
 #include <memory>
+#include <limits>
 #include <utility>
 
 #include "platform/globals.h"
@@ -64,6 +65,9 @@ class LoadedElf {
 
  private:
   bool ReadHeader();
+  bool FileRangeValid(uint64_t start, uint64_t length) const {
+    return start <= file_length_ && length <= file_length_ - start;
+  }
   bool ReadProgramTable();
   bool LoadSegments();
   bool ReadSectionTable();
@@ -80,6 +84,7 @@ class LoadedElf {
   // Initialized on a successful Load().
   std::unique_ptr<Mappable> mappable_;
   const uint64_t elf_data_offset_;
+  uint64_t file_length_ = 0;
   const File::MapType exec_segment_map_type_;
 
   // Initialized on error.
@@ -149,6 +154,10 @@ bool LoadedElf::Load() {
               "File offset must be page-aligned.");
 
   ASSERT(mappable_ != nullptr);
+  const int64_t length = mappable_->Length();
+  CHECK_ERROR(length >= 0 && elf_data_offset_ <= static_cast<uint64_t>(length),
+              "Invalid ELF file length or offset.");
+  file_length_ = static_cast<uint64_t>(length) - elf_data_offset_;
   CHECK_ERROR(mappable_->SetPosition(elf_data_offset_), "Invalid file offset.");
 
   CHECK(ReadHeader());
@@ -183,6 +192,10 @@ LoadedElf::~LoadedElf() {
 bool LoadedElf::ReadHeader() {
   CHECK_ERROR(mappable_->ReadFully(&header_, sizeof(dart::elf::ElfHeader)),
               "Could not read ELF file.");
+
+  CHECK_ERROR(memcmp(header_.ident, dart::elf::ELFMAG,
+                     sizeof(dart::elf::ELFMAG)) == 0,
+              "Invalid ELF magic.");
 
   CHECK_ERROR(header_.ident[dart::elf::EI_DATA] == dart::elf::ELFDATA2LSB,
               "Expected little-endian ELF object.");
@@ -256,6 +269,7 @@ bool LoadedElf::ReadSectionStringTable() {
 }
 
 bool LoadedElf::LoadSegments() {
+  constexpr uword max_address = std::numeric_limits<uword>::max();
   // Calculate the total amount of virtual memory needed.
   uword total_memory = 0;
   for (uword i = 0; i < header_.num_program_headers; ++i) {
@@ -264,12 +278,22 @@ bool LoadedElf::LoadSegments() {
     // Only PT_LOAD segments need to be loaded.
     if (header.type != dart::elf::ProgramHeaderType::PT_LOAD) continue;
 
+    CHECK_ERROR(FileRangeValid(header.file_offset, header.file_size),
+                "ELF segment extends beyond the file.");
+    CHECK_ERROR(header.file_size <= header.memory_size,
+                "ELF segment file size exceeds its memory size.");
+    CHECK_ERROR(header.memory_offset <= max_address &&
+                    header.memory_size <= max_address - header.memory_offset,
+                "ELF segment address overflow.");
+
     total_memory = Utils::Maximum(
         static_cast<uword>(header.memory_offset + header.memory_size),
         total_memory);
     CHECK_ERROR(Utils::IsPowerOfTwo(header.alignment),
                 "Alignment must be a power of two.");
   }
+  CHECK_ERROR(total_memory <= max_address - (PageSize() - 1),
+              "ELF image size overflow.");
   total_memory = Utils::RoundUp(total_memory, PageSize());
 
   base_.reset(VirtualMemory::Allocate(total_memory,
@@ -410,6 +434,10 @@ MappedMemory* LoadedElf::MapFilePiece(uword file_start,
                                       uword file_length,
                                       const void** mem_start) {
   const uword adjustment = (elf_data_offset_ + file_start) % PageSize();
+  if (!FileRangeValid(file_start, file_length)) {
+    error_ = "ELF table extends beyond the file.";
+    return nullptr;
+  }
   const uword mapping_offset = elf_data_offset_ + file_start - adjustment;
   const uword mapping_length =
       Utils::RoundUp(elf_data_offset_ + file_start + file_length, PageSize()) -

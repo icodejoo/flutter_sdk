@@ -61,7 +61,7 @@ class DisassembleToStdout : public DisassemblyFormatter {
   DISALLOW_COPY_AND_ASSIGN(DisassembleToStdout);
 };
 
-#if !defined(PRODUCT)
+#if defined(INCLUDE_IL_PRINTER)
 // Disassemble into a JSONStream.
 class DisassembleToJSONStream : public DisassemblyFormatter {
  public:
@@ -144,11 +144,15 @@ class Disassembler : public AllStatic {
 #if !defined(PRODUCT) || defined(FORCE_INCLUDE_DISASSEMBLER)
     DisassembleToStdout stdout_formatter;
     LogBlock lb;
+#if !defined(PRODUCT)
     if (!code.IsNull()) {
       Disassemble(start, end, &stdout_formatter, code, &code.comments());
     } else {
       Disassemble(start, end, &stdout_formatter, code);
     }
+#else
+    Disassemble(start, end, &stdout_formatter, code);
+#endif
 #else
     UNREACHABLE();
 #endif

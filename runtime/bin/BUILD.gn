@@ -1141,9 +1141,10 @@ if (build_analyze_snapshot) {
     extra_configs = [ "..:dart_aotruntime_config" ]
 
     if (use_product_mode) {
+      extra_configs += [ "..:dart_snapshot_analyzer_config" ]
       extra_deps = [
-        "..:libdart_aotruntime_product",
-        "../platform:libdart_platform_aotruntime_product",
+        "..:libdart_aotruntime_analyzer",
+        "../platform:libdart_platform_aotruntime_analyzer",
       ]
     } else {
       extra_deps = [

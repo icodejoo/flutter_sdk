@@ -63,6 +63,8 @@
 
 namespace dart {
 
+DECLARE_FLAG(bool, print_shorebird_info);
+
 #define T (thread())
 #define IG (isolate_group())
 #define Z (zone())
@@ -493,6 +495,11 @@ void Precompiler::DoCompileAll() {
       // as well as other type checks.
       HierarchyInfo hierarchy_info(T);
 
+      // Resolve the first DD pass before dispatch-table initialization creates
+      // method extractors. The reference's first key map excludes those
+      // functions; the second pass below sees them and preserves prior slots.
+      ShorebirdLinker::shared()->ResolveDDSlots(T, Z);
+
       dispatch_table_generator_ = new compiler::DispatchTableGenerator(Z);
       dispatch_table_generator_->Initialize(IG->class_table());
 
@@ -551,13 +558,6 @@ void Precompiler::DoCompileAll() {
       AddTypeArguments(TypeArguments::Handle(
           Z, IG->object_store()->type_argument_string_string()));
 
-      // Shorebird: pass 1 of DD slot resolution. Their report prints twice per
-      // run with key maps of 2878 then 2983; ours reads 2896 then 2983, so the
-      // verify pass lines up exactly and this one sits within 18 functions of
-      // theirs. The exact point they snapshot the key map is not pinned down --
-      // every resolution counter matches, only this diagnostic count differs.
-      ShorebirdLinker::shared()->ResolveDDSlots(T, Z);
-
       // Compile newly found targets and add their callees until we reach a
       // fixed point.
       Iterate();
@@ -570,10 +570,58 @@ void Precompiler::DoCompileAll() {
         // Now we generate the actual object pool instance and attach it to the
         // object store. The AOT runtime will use it from there in the enter
         // dart code stub.
-        const auto& pool = ObjectPool::Handle(
-            ObjectPool::NewFromBuilder(*global_object_pool_builder()));
+        const auto* mapping = ShorebirdLinker::shared()->object_pool_mapping();
+        const intptr_t length = global_object_pool_builder()->CurrentLength();
+        intptr_t moved = 0;
+        if (mapping != nullptr) {
+          if (mapping->size() != static_cast<size_t>(length)) {
+            FATAL("Object pool mapping has %zu entries, expected %" Pd,
+                  mapping->size(), length);
+          }
+          // A rewritten access uses mapping[old] as its pool index. Check that
+          // every destination exists exactly once before creating a snapshot.
+          std::vector<bool> assigned(static_cast<size_t>(length), false);
+          for (intptr_t i = 0; i < length; i++) {
+            const intptr_t destination = (*mapping)[static_cast<size_t>(i)];
+            if (destination < 0 || destination >= length ||
+                assigned[static_cast<size_t>(destination)]) {
+              FATAL("Invalid object pool mapping: %" Pd " -> %" Pd, i,
+                    destination);
+            }
+            assigned[static_cast<size_t>(destination)] = true;
+            moved += destination != i;
+          }
+        }
+
+        ObjectPool& pool = ObjectPool::Handle(
+            Z, ObjectPool::NewFromBuilder(*global_object_pool_builder()));
+        if (moved != 0) {
+          // The image writer renumbers code's pool accesses. Move the entries
+          // by the same old-to-new mapping before the pool is serialized.
+          const ObjectPool& sorted =
+              ObjectPool::Handle(Z, ObjectPool::New(length));
+          Object& value = Object::Handle(Z);
+          for (intptr_t i = 0; i < length; i++) {
+            const intptr_t destination = (*mapping)[static_cast<size_t>(i)];
+            const auto type = pool.TypeAt(i);
+            sorted.SetTypeAt(destination, type, pool.PatchableAt(i),
+                             pool.SnapshotBehaviorAt(i), pool.PairPositionAt(i));
+            if (type == ObjectPool::EntryType::kTaggedObject) {
+              value = pool.ObjectAt(i);
+              sorted.SetObjectAt(destination, value);
+            } else {
+              sorted.SetRawValueAt(destination, pool.RawValueAt(i));
+            }
+          }
+          pool = sorted.ptr();
+        }
         IG->object_store()->set_global_object_pool(pool);
         global_object_pool_builder()->Reset();
+
+        if (mapping != nullptr && FLAG_print_shorebird_info) {
+          OS::Print("Sorted ObjectPool, moved %" Pd " of %" Pd " entries.\n",
+                    moved, pool.Length());
+        }
 
         if (FLAG_disassemble) {
           THR_Print("Global object pool:\n");
@@ -2108,10 +2156,14 @@ void Precompiler::FinalizeDispatchTable() {
 void Precompiler::FinalizeIndirectStaticCallTable() {
   HANDLESCOPE(T);
 
-  // No mapping file means no table at all -- `cbz x19` at 0x10021b414 skips the
-  // whole thing rather than producing an empty Array.
+  // A serialized mapping supplies kernel offsets; a voters-only input supplies
+  // resolved owners instead.
   const DDSlotMapping* mapping = ShorebirdLinker::shared()->dd_slot_mapping();
-  if (mapping == nullptr) return;
+  const DDSlotResolution* resolution = ShorebirdLinker::shared()->resolution();
+  // A voters-only file still supplies resolved slot owners.
+  if (mapping == nullptr && resolution == nullptr) {
+    return;
+  }
 
   // Phase 1: walk the program, collecting dd_slot -> Code.
   class DDTableBuilder : public CodeVisitor {
@@ -2140,7 +2192,15 @@ void Precompiler::FinalizeIndirectStaticCallTable() {
       // and use would leave those pointers stale. A zone handle is visited by
       // the GC, so this closes a hazard rather than reproducing it. Deliberate
       // deviation, and the only one in this function.
+      AddCodeForSlot(slot, code);
+    }
+
+    void AddCodeForSlot(intptr_t slot, const Code& code) {
       slot_to_code_[slot] = &Code::ZoneHandle(zone_, code.ptr());
+      if (slot > max_slot_) max_slot_ = slot;
+    }
+
+    void IncludeSlot(intptr_t slot) {
       if (slot > max_slot_) max_slot_ = slot;
     }
 
@@ -2160,7 +2220,42 @@ void Precompiler::FinalizeIndirectStaticCallTable() {
   };
 
   DDTableBuilder builder(Z, mapping);
-  ProgramVisitor::WalkProgram(Z, IG, &builder);
+  if (mapping != nullptr) {
+    ProgramVisitor::WalkProgram(Z, IG, &builder);
+  } else {
+    // The public voters-only fixture has no serialized DDSlotMapping. Use the
+    // resolved slot owners, including allocation stubs, to build the same
+    // table. Its length ends at the highest retained slot; trailing unresolved
+    // voter slots do not extend it.
+    Object& owner = Object::Handle(Z);
+    Function& function = Function::Handle(Z);
+    Code& code = Code::Handle(Z);
+    for (intptr_t slot = 0; slot <= resolution->max_slot(); slot++) {
+      const uword raw_owner = resolution->OwnerForSlot(slot);
+      if (raw_owner == 0) continue;
+      owner = static_cast<ObjectPtr>(raw_owner);
+      if (owner.IsFunction()) {
+        function = Function::RawCast(owner.ptr());
+        if (!function.HasCode()) {
+          FATAL("DD slot %" Pd " has a function without code", slot);
+        }
+        code = function.CurrentCode();
+      } else if (owner.IsCode()) {
+        code = Code::RawCast(owner.ptr());
+      } else {
+        FATAL("DD slot %" Pd " has an invalid owner", slot);
+      }
+      builder.AddCodeForSlot(slot, code);
+    }
+    const DDSlotVoters* voters = ShorebirdLinker::shared()->dd_slot_voters();
+    if (voters != nullptr) {
+      for (const intptr_t slot : voters->sorted_slot_ids()) {
+        if (ShorebirdLinker::DDSlotWasRewritten(slot)) {
+          builder.IncludeSlot(slot);
+        }
+      }
+    }
+  }
 
   // `tbnz x8, #0x3f` at 0x10021b474: nothing matched, so no table.
   if (builder.max_slot() < 0) return;
@@ -2215,6 +2310,30 @@ void Precompiler::FinalizeIndirectStaticCallTable() {
   }
 
   IG->object_store()->set_indirect_static_call_table_code_entries(table);
+
+  const DDSlotVoters* voters = ShorebirdLinker::shared()->dd_slot_voters();
+  if (voters != nullptr && resolution != nullptr) {
+    intptr_t retained = 0, rewritten = 0, sentinel_filled = 0;
+    intptr_t rewritten_null = 0;
+    for (intptr_t slot = 0; slot < table.Length(); slot++) {
+      const bool resolved = resolution->HasSlot(slot);
+      const bool was_rewritten = ShorebirdLinker::DDSlotWasRewritten(slot);
+      retained += resolved;
+      rewritten += was_rewritten;
+      if (!resolved) {
+        if (was_rewritten) {
+          rewritten_null++;
+        } else {
+          sentinel_filled++;
+        }
+      }
+    }
+    OS::PrintErr("DD table: %" Pd " slots, %" Pd " retained, %" Pd
+                 " rewritten, %" Pd " unrewritten-null filled with "
+                 "sentinel, %" Pd " rewritten-null missing\n",
+                 table.Length(), retained, rewritten, sentinel_filled,
+                 rewritten_null);
+  }
 }
 
 // The table is built before DropFunctions, because the retain pass above has to

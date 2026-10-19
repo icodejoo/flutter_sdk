@@ -105,6 +105,14 @@ _all_configs = [
     is_product = true
   },
   {
+    suffix = "_aotruntime_analyzer"
+    configs = _aotruntime_product_config +
+              [ "$_dart_runtime:dart_snapshot_analyzer_config" ]
+    snapshot = true
+    compiler = false
+    is_product = true
+  },
+  {
     suffix = "_precompiler"
     configs = _precompiler_config
     snapshot = false

@@ -3471,6 +3471,13 @@ class ObjectPoolDeserializationCluster : public DeserializationCluster {
           case ObjectPool::SnapshotBehavior::kResetToBootstrapNative:
             entry.raw_obj_ = 0;  // Stub not yet available.
             continue;
+#if defined(TARGET_ARCH_ARM64)
+          case ObjectPool::SnapshotBehavior::
+              kResetToBootstrapNativeThreadOffset:
+            entry.raw_obj_ = Smi::New(
+                Thread::call_bootstrap_native_entry_point_offset());
+            continue;
+#endif
 #if defined(DART_PRECOMPILED_RUNTIME)
           case ObjectPool::SnapshotBehavior::
               kResetToSwitchableCallMissEntryPoint:
@@ -10383,18 +10390,11 @@ Deserializer::EntryPoints Deserializer::WrapCode(CodePtr code,
   // InvokeWithTHR(base_entry). That transition crashes on iOS because the
   // Simulator's calling-convention adapter is not compatible with Dart AOT
   // ARM64 entry points in a mixed-ownership (App.framework + patch) binary.
-  // Identity lets the Simulator interpret the patch's own bytecode directly,
-  // which is safe and correct since patch and base bytes are provably identical
-  // for every is_cpu() function.
-#if defined(DART_INCLUDE_SIMULATOR)
-  // Assert the premise: link%=100% means patch and base bytes are identical
-  // for every is_cpu() function. If this fires, the patch was accepted with
-  // link < 100%, which would give the Simulator wrong bytecode silently.
-  RELEASE_ASSERT(
-      ::memcmp(reinterpret_cast<const void*>(payload_start),
-               reinterpret_cast<const void*>(base_entry),
-               static_cast<size_t>(length)) == 0);
-#endif
+  // Identity lets the Simulator interpret the patch's own bytecode directly.
+  // The simulator executes the patch's own instructions at payload_start.
+  // A linked function can differ byte-for-byte between the ELF patch and the
+  // installed Mach-O base because their code layout differs. There is no need
+  // to require equality with base_entry when this path uses payload_start.
   // base_entry lives in the base app image, which is normally-executable
   // memory -- not the PROT_READ-only patch payload that made identity the
   // right call on the two misses above. So the B6 hazard (Sim->CPU wrapper

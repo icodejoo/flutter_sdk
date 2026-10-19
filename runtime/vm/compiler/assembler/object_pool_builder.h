@@ -47,6 +47,10 @@ struct ObjectPoolBuilderEntry {
 
     // Set the value to 0 on snapshot writing.
     kSetToZero,
+    // Reset an arm64 lazy-native call's Smi-tagged Thread offset. A JIT
+    // snapshot may be written after its trampoline was patched, while the
+    // native-function entry resets to LinkNativeCall when loaded.
+    kResetToBootstrapNativeThreadOffset,
   };
 
   enum EntryType {

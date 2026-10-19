@@ -1327,9 +1327,9 @@ void NativeCallInstr::EmitNativeCode(FlowGraphCompiler* compiler) {
   __ LoadNativeEntry(R5, &label,
                      link_lazily() ? ObjectPool::Patchability::kPatchable
                                    : ObjectPool::Patchability::kNotPatchable);
-  if (link_lazily() && FLAG_precompiled_mode) {
+  if (link_lazily()) {
     // Shorebird "shape A": dispatch through a Thread field instead of a Code*
-    // pool entry.
+    // pool entry. The reference JIT and AOT generators both emit this shape.
     //
     //   ldr x16,[PP,#slot]   (+ object-pool load padding NOPs)
     //   asr x16,x16,#1
@@ -1359,8 +1359,8 @@ void NativeCallInstr::EmitNativeCode(FlowGraphCompiler* compiler) {
     // table cannot establish that (exit_through_ffi_ sits at the same offset in
     // configurations where these three move), so the guard is instead on the
     // three offsets themselves: Dart::FeaturesString records them in every
-    // arm64 AOT snapshot and SnapshotHeaderReader::VerifyFeatures refuses to
-    // load a snapshot whose recorded offsets differ from the loading VM's.
+    // arm64 full-code snapshot and SnapshotHeaderReader::VerifyFeatures
+    // refuses to load one whose recorded offsets differ from the loading VM's.
     const intptr_t thr_off =
         dart::Thread::call_bootstrap_native_entry_point_offset();
     // The slot is a kTaggedObject holding Smi(thr_off), not a kImmediate
@@ -1376,9 +1376,16 @@ void NativeCallInstr::EmitNativeCode(FlowGraphCompiler* compiler) {
     // dedup index table -- so each call site gets its own slot. That is
     // required: NativeCallPattern::set_target rewrites each site's slot
     // independently.
+    // An AOT snapshot is made before any native call runs. A JIT snapshot can
+    // capture an already-linked call site; its native-function slot is reset
+    // to LinkNativeCall on load, so its trampoline offset must reset too.
     const Smi& thr_off_smi = Smi::ZoneHandle(Smi::New(thr_off));
     const intptr_t idx = __ object_pool_builder().AddObject(
-        thr_off_smi, compiler::ObjectPoolBuilderEntry::kPatchable);
+        thr_off_smi, compiler::ObjectPoolBuilderEntry::kPatchable,
+        FLAG_precompiled_mode
+            ? compiler::ObjectPoolBuilderEntry::kSnapshotable
+            : compiler::ObjectPoolBuilderEntry::
+                  kResetToBootstrapNativeThreadOffset);
     __ LoadWordFromPoolIndex(R16, idx);
     __ AsrImmediate(R16, R16, kSmiTagSize);
     CLOBBERS_LR({
@@ -1388,34 +1395,6 @@ void NativeCallInstr::EmitNativeCode(FlowGraphCompiler* compiler) {
     compiler->EmitCallsiteMetadata(source(), DeoptId::kNone,
                                    UntaggedPcDescriptors::kOther, locs(),
                                    /*env=*/nullptr);
-  } else if (link_lazily()) {
-    // F79: F37 replaced this, in precompiled mode, with Shorebird's "shape A"
-    // ldr x16,[PP,#slot]; nop; nop; asr x16,x16,#1; ldr x30,[THR,x16]; blr x30
-    // where the pool slot held SmiTag(bootstrap_native_wrapper_entry_point_
-    // offset). That emission was reverted here because it cannot run, and the
-    // "ours=92 matches theirs" parity it bought was a pure instruction-shape
-    // count that is invariant to whether the code works. Two facts constrain
-    // any future attempt; neither was known when F37 landed:
-    //
-    //  1. Thread caches no entry point for the CallBootstrapNative *stub* --
-    //     CACHED_ADDRESSES_LIST (thread.h) only caches the address of the C
-    //     function NativeEntry::BootstrapNativeCallWrapper. So blr'ing through
-    //     any existing THR slot lands on a C function with Dart registers in
-    //     x0/x1 instead of (Dart_NativeArguments, Dart_NativeFunction), and it
-    //     faults in TransitionSafepointState's ctor reading a garbage Thread*.
-    //     It also skips the exit frame, vm_tag and NativeArguments setup that
-    //     GenerateCallNativeWithWrapperStub does.
-    //  2. NativeCallPattern (instructions_arm64.cc:82) recovers both pool
-    //     indices by decoding this call site, so LinkNativeCall and
-    //     CodePatcher::{Get,Patch}NativeCallAt break on shape A even if the
-    //     branch target were right.
-    //
-    // Before re-landing shape A, establish what their pool slot actually
-    // indexes -- per F35 this instruction pattern has already been misread
-    // once -- rather than choosing an offset that makes a count match.
-    compiler->GeneratePatchableCall(
-        source(), *stub, UntaggedPcDescriptors::kOther, locs(),
-        compiler::ObjectPoolBuilderEntry::kResetToBootstrapNative);
   } else {
     // We can never lazy-deopt here because natives are never optimized.
     ASSERT(!compiler->is_optimizing());
@@ -5044,7 +5023,13 @@ static void InvokeDoublePow(FlowGraphCompiler* compiler,
                                   /*preserve_registers=*/false);
     ASSERT(base == V0);
     ASSERT(exp == V1);
+#if defined(DART_INCLUDE_SIMULATOR)
+    rt.Call(instr->TargetFunction(), kInputCount,
+            dart::Thread::is_simulating_offset(),
+            Instr::kCallLeafRuntimeOnCPUCode);
+#else
     rt.Call(instr->TargetFunction(), kInputCount);
+#endif
     ASSERT(result == V0);
   }
   __ Bind(&skip_call);
@@ -5063,7 +5048,13 @@ void InvokeMathCFunctionInstr::EmitNativeCode(FlowGraphCompiler* compiler) {
   if (InputCount() == 2) {
     ASSERT(locs()->in(1).fpu_reg() == V1);
   }
+#if defined(DART_INCLUDE_SIMULATOR)
+  rt.Call(TargetFunction(), InputCount(),
+          dart::Thread::is_simulating_offset(),
+          Instr::kCallLeafRuntimeOnCPUCode);
+#else
   rt.Call(TargetFunction(), InputCount());
+#endif
   ASSERT(locs()->out(0).fpu_reg() == V0);
 }
 

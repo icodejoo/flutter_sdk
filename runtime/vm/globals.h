@@ -127,7 +127,7 @@ const intptr_t kDefaultNewGenSemiMaxSize = (kWordSize <= 4) ? 8 : 16;
 // Include IL printer and disassembler functionality into non-PRODUCT builds,
 // in all AOT compiler builds or when forced.
 #if !defined(PRODUCT) || defined(DART_PRECOMPILER) ||                          \
-    defined(FORCE_INCLUDE_DISASSEMBLER)
+    (defined(FORCE_INCLUDE_DISASSEMBLER) && !defined(DART_SNAPSHOT_ANALYZER))
 #if defined(DART_PRECOMPILED_RUNTIME) && defined(PRODUCT)
 #error Requested to include IL printer into PRODUCT AOT runtime
 #endif

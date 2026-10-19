@@ -8,6 +8,9 @@
 
 #include "bin/options.h"
 #include "bin/platform.h"
+#if defined(DART_SNAPSHOT_ANALYZER)
+#include "vm/flags.h"
+#endif
 
 #if defined(TARGET_ARCH_IS_64_BIT) && defined(DART_PRECOMPILED_RUNTIME)
 #define SUPPORT_ANALYZE_SNAPSHOT
@@ -18,6 +21,14 @@
 #endif
 
 namespace dart {
+#if defined(DART_SNAPSHOT_ANALYZER)
+// Registered by the reference analyzer, with no observable read in any mode.
+DEFINE_FLAG(charp,
+            load_obfuscation_map,
+            nullptr,
+            "Path to a JSON obfuscation map file to load before kernel "
+            "translation. Used for consistent obfuscation across patch builds.");
+#endif
 namespace bin {
 #ifdef SUPPORT_ANALYZE_SNAPSHOT
 // --compute_dd_table and --dd_max_bytes are deliberately absent from
@@ -58,6 +69,8 @@ namespace bin {
 //                            the slot mapping carries no voters.
 #define STRING_OPTIONS_LIST(V)                                                 \
   V(out, out_path)                                                             \
+  /* Accepted but not read by the reference analyzer, including missing paths. */ \
+  V(base_snapshot, base_snapshot_path)                                         \
   V(compute_dd_table, compute_dd_table_path)                                   \
   V(dd_max_bytes, dd_max_bytes_arg)                                            \
   V(compute_dd_slot_mapping, compute_dd_slot_mapping_path)                     \
@@ -315,10 +328,13 @@ int RunAnalyzer(int argc, char** argv) {
   // default of 10000 bytes."
   int64_t dd_max_bytes = 10000;
   if (dd_max_bytes_arg != nullptr) {
-    char* end = nullptr;
-    const int64_t parsed = strtoll(dd_max_bytes_arg, &end, 10);
-    if (end == dd_max_bytes_arg || *end != '\0' || parsed < 0) {
-      Syslog::PrintErr("Error: --dd_max_bytes must be a non-negative integer\n");
+    // The reference accepts a positive decimal prefix (e.g. "1x" and "1.5").
+    const int64_t parsed = strtoll(dd_max_bytes_arg, nullptr, 10);
+    if (parsed <= 0) {
+      Syslog::PrintErr(
+          "Error: --dd_max_bytes must be > 0 (got '%s'). "
+          "Omit the flag to use the default of 10000 bytes.\n",
+          dd_max_bytes_arg);
       return kErrorExitCode;
     }
     dd_max_bytes = parsed;
@@ -332,7 +348,17 @@ int RunAnalyzer(int argc, char** argv) {
     vm_options.AddArgument("--precompilation");
   }
 
-  char* error = Dart_SetVMFlags(vm_options.count(), vm_options.arguments());
+  CommandLineOptions effective_vm_options(vm_options.count() + 1);
+#if defined(DART_SNAPSHOT_ANALYZER)
+  // The reference analyzer defaults to relative PCs, unlike gen_snapshot.
+  // Put the default first so an explicit --no_disassemble_relative wins.
+  effective_vm_options.AddArgument("--disassemble_relative");
+#endif
+  for (int i = 0; i < vm_options.count(); i++) {
+    effective_vm_options.AddArgument(vm_options.GetArgument(i));
+  }
+  char* error = Dart_SetVMFlags(effective_vm_options.count(),
+                              effective_vm_options.arguments());
   if (error != nullptr) {
     Syslog::PrintErr("Setting VM flags failed: %s\n", error);
     free(error);
@@ -394,14 +420,8 @@ int RunAnalyzer(int argc, char** argv) {
   intptr_t out_len = 0;
 
   Dart_EnterScope();
-  // --compute_dd_table has its own destination, so it is not part of the
-  // either/or below: theirs accepts it alongside --out and the other dumps.
-  // ⚠️ Correction, 2026-10-01 (measured): "accepts" is all it does. Their main is one
-  // else-if chain -- compute_dd_table, then compute_dd_slot_mapping, then
-  // dump_object_pool_link_data, then the --out dumps -- so
-  //   theirs --compute_dd_table=T --out=J hello.so  -> rc 0, J NOT written.
-  // Ours still runs the later outputs after the table; that pre-existing
-  // divergence is left as it was. The slot mapping below does follow theirs.
+  // Output modes have priority: DD table, slot mapping, object-pool link data,
+  // then the --out dumps. Accepting multiple options does not write each file.
   bool slot_mapping_ran = false;
   if (compute_dd_table_path != nullptr) {
     // Theirs reads --dd_table_data here with errors suppressed and passes it
@@ -469,17 +489,7 @@ int RunAnalyzer(int argc, char** argv) {
     free(mapping);
     slot_mapping_ran = true;
   }
-  if (dd_table_data_path != nullptr && compute_dd_table_path == nullptr &&
-      !slot_mapping_ran && out_path != nullptr) {
-    // ⚠️ Known gap, said out loud rather than silently ignored: theirs also
-    // reads --dd_table_data for the --out dumps (0x100004630) and its
-    // --shorebird JSON changes with it (hello: 698828 -> 704596 bytes). That
-    // consumer is not reproduced, so the output below is the one WITHOUT it.
-    Syslog::PrintErr(
-        "Warning: --dd_table_data is not applied to --out outputs by this "
-        "analyze_snapshot.\n");
-  }
-  if (slot_mapping_ran) {
+  if (compute_dd_table_path != nullptr || slot_mapping_ran) {
     Dart_ExitScope();
     Dart_ShutdownIsolate();
     delete app_snapshot;
@@ -492,8 +502,7 @@ int RunAnalyzer(int argc, char** argv) {
     Dart_DumpObjectPool(info, &op, &op_len);
     WriteFile(dump_object_pool_link_data_path, op, op_len);
     free(op);
-  }
-  if (out_path != nullptr) {
+  } else if (out_path != nullptr) {
     if (dump_blobs) {
       Dart_DumpBlobs(info, &out, &out_len);
     } else if (dump_object_pool) {
@@ -501,8 +510,16 @@ int RunAnalyzer(int argc, char** argv) {
     } else if (dump_class_table) {
       Dart_DumpClassTableAsJson(info, &out, &out_len);
     } else if (shorebird_mode) {
-      Dart_DumpSnapshotInformationShorebirdAsJson(info, &out, &out_len,
-                                                  disassemble_mode);
+      char* table = nullptr;
+      intptr_t table_len = 0;
+      if (dd_table_data_path != nullptr) {
+        ReadFileFully(dd_table_data_path, "DD table", &table, &table_len,
+                      /*report=*/false);
+      }
+      const bool ok = Dart_DumpSnapshotInformationShorebirdAsJson(
+          info, &out, &out_len, disassemble_mode, table, table_len);
+      free(table);
+      if (!ok) PrintErrAndExit("Error: --dd_table_data: input rejected\n");
     } else {
       // --disassemble is deliberately NOT forwarded here. Theirs ignores it
       // outside --shorebird: their plain JSON is 878599 bytes with the flag and

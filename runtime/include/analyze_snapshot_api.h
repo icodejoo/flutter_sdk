@@ -31,11 +31,13 @@ void Dart_DumpSnapshotInformationAsJson(
 // binary, --disassemble changes the --shorebird JSON and leaves the plain JSON
 // byte-identical (878599 bytes either way), so plumbing it any wider would
 // invent a behaviour they do not have.
-void Dart_DumpSnapshotInformationShorebirdAsJson(
+bool Dart_DumpSnapshotInformationShorebirdAsJson(
     const Dart_SnapshotAnalyzerInformation& info,
     char** out,
     intptr_t* out_len,
-    bool include_disassembly = false);
+    bool include_disassembly = false,
+    const char* dd_table = nullptr,
+    intptr_t dd_table_len = 0);
 
 // flutter_hot_patcher: Shorebird's --dump_class_table. The JSON is
 // {"num_cids": N, "classes": [{"id", "name", "hash"}, ...]}, which is the same
