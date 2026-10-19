@@ -533,6 +533,24 @@ DART_EXPORT Dart_LoadedElf* Dart_LoadELF_Shorebird(
     const uint8_t** snapshot_data,
     const uint8_t** snapshot_instrs,
     int mode) {
+  return Dart_LoadELF_ShorebirdWithVm(filename, file_offset, error,
+                                      /*vm_snapshot_data=*/nullptr,
+                                      /*vm_snapshot_instrs=*/nullptr,
+                                      snapshot_data, snapshot_instrs, mode);
+}
+
+// Both snapshot pairs plus the mode. This is the shape Shorebird's engine for
+// this SDK version calls (runtime/shorebird/patch_cache.cc passes the VM pair
+// it then ignores, the isolate pair, and dart::bin::kReadOnly).
+DART_EXPORT Dart_LoadedElf* Dart_LoadELF_ShorebirdWithVm(
+    const char* filename,
+    uint64_t file_offset,
+    const char** error,
+    const uint8_t** vm_snapshot_data,
+    const uint8_t** vm_snapshot_instrs,
+    const uint8_t** vm_isolate_data,
+    const uint8_t** vm_isolate_instrs,
+    int mode) {
   std::unique_ptr<Mappable> mappable(Mappable::FromPath(filename));
   if (mappable == nullptr) {
     *error = "Couldn't open file.";
@@ -544,8 +562,11 @@ DART_EXPORT Dart_LoadedElf* Dart_LoadELF_Shorebird(
   std::unique_ptr<LoadedElf> elf(
       new LoadedElf(std::move(mappable), file_offset, exec_map));
 
+  // The unified snapshot has no separate VM symbols.
+  if (vm_snapshot_data != nullptr) *vm_snapshot_data = nullptr;
+  if (vm_snapshot_instrs != nullptr) *vm_snapshot_instrs = nullptr;
   if (!elf->Load() ||
-      !elf->ResolveSymbols(snapshot_data, snapshot_instrs)) {
+      !elf->ResolveSymbols(vm_isolate_data, vm_isolate_instrs)) {
     *error = elf->error();
     return nullptr;
   }
