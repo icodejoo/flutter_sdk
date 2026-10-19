@@ -2044,7 +2044,7 @@ class Assembler : public AssemblerBase {
                     Address::AddressType addr_type);
 
   // Shorebird. Set for the duration of the outermost PadLoadStore. The pool
-  // emitters call PadLoadStore on themselves under FLAG_precompiled_mode and
+  // emitters call PadLoadStore on themselves and
   // ObjectPoolEditor::AssembleReplacement calls it on them, so the two nest;
   // this is how the outer one still gets to measure an unpadded emission. See
   // PadLoadStore.
