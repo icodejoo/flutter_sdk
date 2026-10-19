@@ -16,6 +16,7 @@
 #include "bin/macho_loader.h"
 #include "bin/platform.h"
 #include "include/dart_api.h"
+#include "include/dart_native_api.h"
 #if defined(DART_TARGET_OS_MACOS)
 #include <platform/mach_o.h>
 #endif
@@ -337,6 +338,17 @@ class MachODylibAppSnapshot : public AppSnapshot {
   void SetBuffers(const uint8_t** data_buffer, const uint8_t** text_buffer) override {
     *data_buffer = snapshot_data_;
     *text_buffer = snapshot_text_;
+  }
+
+  void SetDataSizes(intptr_t* data_size) override {
+    // The Mach-O loader resolves symbols but does not report data-region
+    // lengths. The Shorebird block follows the Dart snapshot at its next
+    // 64-byte boundary; the runtime uses these same sizes when it exposes
+    // the base byte stream to the updater. Without them --dump_blobs omits
+    // the extra block for Mach-O while retaining it for ELF.
+    *data_size = snapshot_data_ != nullptr
+                     ? Dart_SnapshotDataSize(snapshot_data_)
+                     : 0;
   }
 
  private:
