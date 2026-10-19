@@ -1007,6 +1007,52 @@ ISOLATE_UNIT_TEST_CASE(ResolveDDSlots_PluralityVote_TwoVotersSameTarget) {
   EXPECT(resolution->OwnerForSlot(0) != static_cast<uword>(caller1.ptr()));
 }
 
+// A tied slot is decided after every vote has been counted, in the hash
+// table's iteration order. The reference chooses B for AB and ABBA, and A
+// for BA and BAAB. ABBA/BAAB also rule out a simple "last vote wins" fix.
+ISOLATE_UNIT_TEST_CASE(ResolveDDSlots_TiedTargetsFollowHashTableOrder) {
+  ShorebirdLinker* linker = ShorebirdLinker::shared();
+  const Class& cls =
+      Class::Handle(thread->isolate_group()->object_store()->object_class());
+  const Array& functions = Array::Handle(cls.current_functions());
+  EXPECT(functions.Length() >= 3);
+  if (functions.Length() < 3) return;
+
+  Function& caller = Function::Handle();
+  Function& target_a = Function::Handle();
+  Function& target_b = Function::Handle();
+  caller ^= functions.At(0);
+  target_a ^= functions.At(1);
+  target_b ^= functions.At(2);
+  EXPECT(caller.ptr() != target_a.ptr());
+  EXPECT(caller.ptr() != target_b.ptr());
+  EXPECT(target_a.ptr() != target_b.ptr());
+
+  const FunctionKey caller_key = FunctionKey::FromFunction(caller);
+  const FunctionKey target_keys[] = {FunctionKey::FromFunction(target_a),
+                                     FunctionKey::FromFunction(target_b)};
+  const std::vector<int> orders[] = {
+      {0, 1}, {1, 0}, {0, 1, 1, 0}, {1, 0, 0, 1}};
+  const int expected[] = {1, 0, 1, 0};
+  for (intptr_t i = 0; i < 4; i++) {
+    linker->ResetDDSlotsForTest();
+    ShorebirdLinker::ResetDDSlotRewrites();
+    auto voters = std::make_unique<DDSlotVoters>();
+    for (int index : orders[i]) {
+      voters->AddVoter(0, caller_key, target_keys[index]);
+    }
+    linker->InitializeWithDDSlotVoters(std::move(voters));
+    linker->ResolveDDSlots(thread, thread->zone());
+
+    const DDSlotResolution* resolution = linker->resolution();
+    EXPECT(resolution != nullptr);
+    EXPECT(resolution->HasSlot(0));
+    const uword winner = expected[i] == 0 ? static_cast<uword>(target_a.ptr())
+                                          : static_cast<uword>(target_b.ptr());
+    EXPECT_EQ(winner, resolution->OwnerForSlot(0));
+  }
+}
+
 // (2) Verify-only path: had_previous && winner != 0.
 //
 // First ResolveDDSlots resolves slot 0 to `target`.  Then the voters slot is

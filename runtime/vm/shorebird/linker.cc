@@ -1016,16 +1016,8 @@ struct Tally {
 // A vote counts only when BOTH keys resolve to exactly one owner. Returns the
 // target's owner on success and 0 otherwise, recording why on failure.
 uword ScoreVoter(const KeyMap& key_map, const SlotVoter& voter, Tally* tally) {
-  const auto caller = key_map.find(voter.caller_key);
-  if (caller == key_map.end()) {
-    tally->caller_miss++;
-    return 0;
-  }
-  if (caller->second.size() != 1) {
-    tally->caller_ambig++;
-    return 0;
-  }
-
+  // A voter with two missing keys is reported as tgt_miss by the reference.
+  // Check target first so each rejected voter lands in the same category.
   const auto target = key_map.find(voter.target_key);
   if (target == key_map.end()) {
     tally->tgt_miss++;
@@ -1033,6 +1025,15 @@ uword ScoreVoter(const KeyMap& key_map, const SlotVoter& voter, Tally* tally) {
   }
   if (target->second.size() != 1) {
     tally->tgt_ambig++;
+    return 0;
+  }
+  const auto caller = key_map.find(voter.caller_key);
+  if (caller == key_map.end()) {
+    tally->caller_miss++;
+    return 0;
+  }
+  if (caller->second.size() != 1) {
+    tally->caller_ambig++;
     return 0;
   }
   // The winner is the TARGET, not the caller. Established from the oracle: the
@@ -1062,13 +1063,11 @@ void ShorebirdLinker::ResolveDDSlots(Thread* thread, Zone* zone) {
         dd_slot_voters_->voters_for_slot(slot);
     if (indices == nullptr) continue;
 
-    // Plurality -- not majority, not lowest id, not first.
-    //
-    // UNVERIFIED: every fixture we can build has exactly one voter per slot, so
-    // the oracle never exercises a tie. Their tie-break is libc++ __hash_table
-    // insertion order; ours is first-encountered. A passing oracle run does NOT
-    // confirm this branch.
-    std::unordered_map<uword, intptr_t> votes;
+    // Count every voter before choosing the winner. A tied slot follows the
+    // hash table's iteration order, as observed with multi-voter inputs.
+    // Choosing while votes arrive would instead favor the first voter that
+    // reaches the final count.
+    std::unordered_map<uword, std::pair<intptr_t, const SlotVoter*>> votes;
     uword winner = 0;
     intptr_t best = 0;
     const SlotVoter* winning_voter = nullptr;
@@ -1076,11 +1075,15 @@ void ShorebirdLinker::ResolveDDSlots(Thread* thread, Zone* zone) {
       const SlotVoter& voter = dd_slot_voters_->voters()[index];
       const uword owner = ScoreVoter(key_map, voter, &tally);
       if (owner == 0) continue;
-      const intptr_t count = ++votes[owner];
-      if (count > best) {
-        best = count;
-        winner = owner;
-        winning_voter = &voter;
+      auto& entry = votes[owner];
+      if (entry.first == 0) entry.second = &voter;
+      entry.first++;
+    }
+    for (const auto& entry : votes) {
+      if (entry.second.first > best) {
+        best = entry.second.first;
+        winner = entry.first;
+        winning_voter = entry.second.second;
       }
     }
 
@@ -1162,6 +1165,9 @@ std::string OwnerName(Zone* zone, uword owner) {
     const Function& function = Function::Cast(object);
     name = function.name();
     if (!name.IsNull()) function_name = name.ToCString();
+    if (function_name.rfind("set:", 0) == 0) {
+      function_name[3] = '_';
+    }
     cls = function.Owner();
   } else if (object.IsCode()) {
     // Allocation stub: the owner is the Class itself.
@@ -1190,7 +1196,14 @@ void ShorebirdLinker::PrintDDResolutionIfRequested(Thread* thread, Zone* zone) {
   if (FLAG_print_dd_resolution_to == nullptr) return;
   if (dd_slot_voters_ == nullptr || resolution_ == nullptr) return;
 
-  const std::vector<intptr_t> slots = dd_slot_voters_->sorted_slot_ids();
+  std::vector<intptr_t> slots = dd_slot_voters_->sorted_slot_ids();
+  // The table ends at the highest retained slot. Trailing unresolved voter
+  // slots are omitted, unless generated code actually dispatches through one.
+  const intptr_t max_slot = resolution_->max_slot();
+  slots.erase(std::remove_if(slots.begin(), slots.end(), [max_slot](intptr_t s) {
+                return s > max_slot && !ShorebirdLinker::DDSlotWasRewritten(s);
+              }), slots.end());
+  if (slots.empty()) return;
 
   // The four counters their header carries, and what each one counts. `null`
   // below means "this slot has no resolved owner", which is the same condition

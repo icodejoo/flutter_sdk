@@ -512,24 +512,8 @@ void Assembler::LoadWordFromPoolIndex(Register dst,
   ASSERT(dst != pp);
   // PP is _un_tagged on ARM64.
   const uint32_t offset = target::ObjectPool::element_offset(index);
-  // Shorebird: padded to a fixed footprint so that renumbering the pool never
-  // moves the code around it. See PadLoadStore.
-  //
-  // ⚠️ Precompiled mode only, and that gate is OURS. The padding exists so the
-  // object pool editor can renumber entries without moving code, which is only
-  // ever done to an AOT snapshot; in JIT mode it would cost two words per pool
-  // access and buy nothing. Their gen_snapshot is precompiler-only, so whether
-  // their JIT build pads is not observable from anything here.
-  //
-  // The gate is no longer load bearing for correctness. It used to be: the
-  // InstructionPattern decoders read these sequences back from a fixed backward
-  // distance, so padding crashed unoptimized code loudly, in
-  // IL_IndirectStaticCall_SerializationRoundTrip and
-  // IsolateReload_ShapeChange_Const_AddSlot. Those decoders now step over the
-  // padding -- SkipBackOverObjectPoolLoadPadding in instructions_arm64.cc --
-  // which is where their build has to handle it too: all 2299 PP loads in their
-  // own snapshot are followed by nop,nop, including the ones inside call
-  // sequences, which is precisely the fixed-distance case.
+  // Keep pool loads at a fixed three-instruction footprint in JIT and AOT.
+  // Instruction-pattern decoders skip the trailing padding on readback.
   const auto emit = [&]() {
         Operand op;
         const uint32_t upper20 = offset & 0xfffff000;
@@ -549,12 +533,8 @@ void Assembler::LoadWordFromPoolIndex(Register dst,
           ldr(dst, Address(pp, dst));
         }
   };
-  if (FLAG_precompiled_mode) {
-    PadLoadStore(emit, pp, static_cast<int32_t>(offset), kEightBytes,
-                 Address::Offset);
-  } else {
-    emit();
-  }
+  PadLoadStore(emit, pp, static_cast<int32_t>(offset), kEightBytes,
+               Address::Offset);
 }
 
 void Assembler::StoreWordToPoolIndex(Register src,
@@ -564,7 +544,7 @@ void Assembler::StoreWordToPoolIndex(Register src,
   ASSERT(src != pp);
   // PP is _un_tagged on ARM64.
   const uint32_t offset = target::ObjectPool::element_offset(index);
-  // Shorebird: see LoadWordFromPoolIndex, including the precompiled-mode gate.
+  // Shorebird: see LoadWordFromPoolIndex.
   const auto emit = [&]() {
         Operand op;
         const uint32_t upper20 = offset & 0xfffff000;
@@ -584,12 +564,8 @@ void Assembler::StoreWordToPoolIndex(Register src,
           str(src, Address(pp, TMP));
         }
   };
-  if (FLAG_precompiled_mode) {
-    PadLoadStore(emit, pp, static_cast<int32_t>(offset), kEightBytes,
-                 Address::Offset);
-  } else {
-    emit();
-  }
+  PadLoadStore(emit, pp, static_cast<int32_t>(offset), kEightBytes,
+               Address::Offset);
 }
 
 void Assembler::LoadDoubleWordFromPoolIndex(Register lower,
@@ -602,9 +578,8 @@ void Assembler::LoadDoubleWordFromPoolIndex(Register lower,
 
   // PP is _un_tagged on ARM64.
   const uint32_t offset = target::ObjectPool::element_offset(index);
-  // Shorebird: see LoadWordFromPoolIndex, including the precompiled-mode gate.
-  // This one is always PP-relative, so the padding applies whenever the gate is
-  // open.
+  // Shorebird: see LoadWordFromPoolIndex.
+  // This one is always PP-relative, so the padding always applies.
   const auto emit = [&]() {
         Operand op;
         const uint32_t upper20 = offset & 0xfffff000;
@@ -645,12 +620,8 @@ void Assembler::LoadDoubleWordFromPoolIndex(Register lower,
           UNIMPLEMENTED();
         }
   };
-  if (FLAG_precompiled_mode) {
-    PadLoadStore(emit, PP, static_cast<int32_t>(offset), kEightBytes,
-                 Address::PairOffset);
-  } else {
-    emit();
-  }
+  PadLoadStore(emit, PP, static_cast<int32_t>(offset), kEightBytes,
+               Address::PairOffset);
 }
 
 bool Assembler::CanLoadFromObjectPool(const Object& object) const {
@@ -1310,7 +1281,7 @@ void Assembler::LoadSFromOffset(VRegister dest, Register base, int32_t offset) {
     auto const type = Address::AddressType::Offset;
     fldrs(dest, PrepareLargeOffset(base, offset, kSWord, type));
   };
-  if (FLAG_precompiled_mode && base == PP) {
+  if (base == PP) {
     PadLoadStore(emit, base, offset, kSWord, Address::Offset);
   } else {
     emit();
@@ -1322,7 +1293,7 @@ void Assembler::LoadDFromOffset(VRegister dest, Register base, int32_t offset) {
     auto const type = Address::AddressType::Offset;
     fldrd(dest, PrepareLargeOffset(base, offset, kDWord, type));
   };
-  if (FLAG_precompiled_mode && base == PP) {
+  if (base == PP) {
     PadLoadStore(emit, base, offset, kEightBytes, Address::Offset);
   } else {
     emit();
@@ -1334,7 +1305,7 @@ void Assembler::LoadQFromOffset(VRegister dest, Register base, int32_t offset) {
     auto const type = Address::AddressType::Offset;
     fldrq(dest, PrepareLargeOffset(base, offset, kQWord, type));
   };
-  if (FLAG_precompiled_mode && base == PP) {
+  if (base == PP) {
     PadLoadStore(emit, base, offset, kQWord, Address::Offset);
   } else {
     emit();

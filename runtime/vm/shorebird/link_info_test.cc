@@ -334,7 +334,9 @@ VM_UNIT_TEST_CASE(ObjectPoolPairPosition_LeavesTheOtherFieldsAlone) {
   using Entry = compiler::ObjectPoolBuilderEntry;
   for (int type = 0; type <= 2; type++) {
     for (int patch = 0; patch <= 1; patch++) {
-      for (int behavior = 0; behavior <= 4; behavior++) {
+      for (int behavior = 0;
+           behavior <= Entry::kResetToBootstrapNativeThreadOffset;
+           behavior++) {
         for (int pair = 0; pair <= 2; pair++) {
           const uint8_t bits =
               Entry::EncodeTraits(static_cast<Entry::EntryType>(type),

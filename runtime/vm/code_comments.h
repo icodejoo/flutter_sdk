@@ -6,7 +6,7 @@
 #define RUNTIME_VM_CODE_COMMENTS_H_
 
 #include "vm/globals.h"  // For INCLUDE_IL_PRINTER
-#if defined(INCLUDE_IL_PRINTER)
+#if defined(INCLUDE_IL_PRINTER) || defined(FORCE_INCLUDE_DISASSEMBLER)
 
 namespace dart {
 

@@ -1150,8 +1150,9 @@ char* Dart::FeaturesString(IsolateGroup* isolate_group,
     // and running Thread layouts together: a build-configuration difference
     // that moves them (e.g. dart_dynamic_modules) would otherwise make the
     // first native call load an unrelated Thread field. Recording the three
-    // offsets here makes such a snapshot fail VerifyFeatures instead.
-    if (kind == Snapshot::kFullAOT) {
+    // offsets here makes such a snapshot fail VerifyFeatures instead. JIT
+    // snapshots can carry the same lazy-native call sites as AOT snapshots.
+    if (kind == Snapshot::kFullAOT || kind == Snapshot::kFullJIT) {
       buffer.Printf(
           " shorebird-native-entry-thr-offsets=%" Pd ",%" Pd ",%" Pd,
           Thread::call_bootstrap_native_entry_point_offset(),

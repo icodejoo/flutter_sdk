@@ -4,13 +4,79 @@
 
 #include "vm/shorebird/wrapper.h"
 
+#include <cstdlib>
+#include <cstring>
+#include <vector>
+
+#include "vm/app_snapshot.h"
 #include "vm/compiler/assembler/assembler.h"
+#include "vm/dart.h"
 #include "vm/stub_code.h"
 #include "vm/thread.h"
 #include "vm/unit_test.h"
+#include "vm/version.h"
 
 namespace dart {
 namespace shorebird {
+
+#if defined(TARGET_ARCH_ARM64)
+ISOLATE_UNIT_TEST_CASE(Shorebird_NativeEntryOffsetsGuardFullCodeSnapshots) {
+  const Snapshot::Kind kinds[] = {Snapshot::kFullAOT, Snapshot::kFullJIT};
+  for (const auto kind : kinds) {
+    char* features = Dart::FeaturesString(thread->isolate_group(), false, kind);
+    const char* marker = " shorebird-native-entry-thr-offsets=";
+    const char* location = strstr(features, marker);
+    EXPECT(location != nullptr);
+    if (location != nullptr) {
+      char expected[128];
+      Utils::SNPrint(expected, sizeof(expected),
+                     "%s%" Pd ",%" Pd ",%" Pd, marker,
+                     Thread::call_bootstrap_native_entry_point_offset(),
+                     Thread::call_no_scope_native_entry_point_offset(),
+                     Thread::call_auto_scope_native_entry_point_offset());
+      EXPECT(strstr(features, expected) != nullptr);
+
+      // Exercise the actual load check with a valid header, then change only
+      // one byte of the recorded Thread layout. No snapshot body is needed:
+      // VerifyVersionAndFeatures stops at the end of this header.
+      const char* version = Version::SnapshotString();
+      const intptr_t version_len = strlen(version);
+      const intptr_t features_len = strlen(features);
+      std::vector<uint8_t> bytes(Snapshot::kHeaderSize + version_len +
+                                 features_len + 1);
+      auto* snapshot = reinterpret_cast<Snapshot*>(bytes.data());
+      snapshot->set_magic();
+      snapshot->set_length(bytes.size());
+      snapshot->set_kind(kind);
+      memcpy(bytes.data() + Snapshot::kHeaderSize, version, version_len);
+      char* stored_features = reinterpret_cast<char*>(
+          bytes.data() + Snapshot::kHeaderSize + version_len);
+      memcpy(stored_features, features, features_len + 1);
+
+      intptr_t offset = 0;
+      SnapshotHeaderReader good(snapshot);
+      char* error = good.VerifyVersionAndFeatures(thread->isolate_group(),
+                                                  &offset);
+      EXPECT(error == nullptr);
+      EXPECT_EQ(static_cast<intptr_t>(bytes.size()), offset);
+      free(error);
+
+      char* stored_marker = strstr(stored_features, marker);
+      EXPECT(stored_marker != nullptr);
+      if (stored_marker != nullptr) {
+        char* first_digit = stored_marker + strlen(marker);
+        *first_digit = *first_digit == '0' ? '1' : '0';
+        SnapshotHeaderReader wrong(snapshot);
+        error = wrong.VerifyVersionAndFeatures(thread->isolate_group(),
+                                               &offset);
+        EXPECT(error != nullptr);
+        free(error);
+      }
+    }
+    free(features);
+  }
+}
+#endif
 
 // Thread::is_simulating_ exists for the two wrapper stubs and nothing else yet,
 // so its constraints are tested here rather than in a Thread test.
@@ -1073,8 +1139,10 @@ ISOLATE_UNIT_TEST_CASE(StubCode_ShorebirdResumeCarriesTheSimulatorDispatch) {
   // Insertion one: park the resume PC, having checked nothing was parked.
   EXPECT_EQ(static_cast<intptr_t>(1), CountWord(stub, LdStThr(kLdr, pc, 16)));
   EXPECT_EQ(static_cast<intptr_t>(1), CountWord(stub, LdStThr(kStr, pc, 1)));
-  // Insertion two: the range dispatch, and the clear on the no-range path.
-  EXPECT_EQ(static_cast<intptr_t>(1), CountWord(stub, LdStThr(kStr, pc, 31)));
+  // Clear the parked PC on both exits that do not use a resume wrapper:
+  // the no-range direct jump and the runtime path for exceptions/deopt.
+  // The latter is required so a later resume does not find an occupied slot.
+  EXPECT_EQ(static_cast<intptr_t>(2), CountWord(stub, LdStThr(kStr, pc, 31)));
   EXPECT_EQ(
       static_cast<intptr_t>(1),
       CountWord(stub, LdStThr(kLdr,

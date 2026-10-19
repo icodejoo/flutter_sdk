@@ -7,7 +7,7 @@
 
 #include "vm/globals.h"  // For INCLUDE_IL_PRINTER
 
-#if defined(INCLUDE_IL_PRINTER)
+#if defined(INCLUDE_IL_PRINTER) || defined(DART_SNAPSHOT_ANALYZER)
 
 #include "platform/allocation.h"
 

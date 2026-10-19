@@ -2915,11 +2915,39 @@ static std::vector<std::string> ShorebirdDisassembleEntry(uword start,
   return lines;
 }
 
-void Dart_DumpSnapshotInformationShorebirdAsJson(
+bool Dart_DumpSnapshotInformationShorebirdAsJson(
     const Dart_SnapshotAnalyzerInformation& info,
     char** out,
     intptr_t* out_len,
-    bool include_disassembly) {
+    bool include_disassembly,
+    const char* dd_table,
+    intptr_t dd_table_len) {
+  *out = nullptr;
+  *out_len = 0;
+  std::map<int64_t, std::string> slot_hashes;
+  std::unordered_map<std::string, int64_t> hash_slots;
+  if (dd_table != nullptr) {
+    DDInputReader reader(dd_table, dd_table_len);
+    int64_t count;
+    if (!reader.Unsigned(&count) || !reader.Plausible(count, 3)) {
+      OS::PrintErr("Error: DD table: bad entry count\n");
+      return false;
+    }
+    for (int64_t i = 0; i < count; i++) {
+      std::string hash;
+      int64_t slot, size;
+      if (!reader.String(&hash) || !reader.Unsigned(&slot) ||
+          !reader.Unsigned(&size)) {
+        OS::PrintErr("Error: DD table: truncated at entry %" Pd64 " of %" Pd64
+                     "\n", i, count);
+        return false;
+      }
+      // The two maps have independent last-write semantics: duplicate slots
+      // replace the table row; duplicate hashes replace a function's dd_slot.
+      slot_hashes[slot] = hash;
+      hash_slots[hash] = slot;
+    }
+  }
   Thread* thread = Thread::Current();
   IsolateGroup* ig = thread->isolate_group();
   DARTSCOPE(thread);
@@ -3021,6 +3049,10 @@ void Dart_DumpSnapshotInformationShorebirdAsJson(
     js.PrintProperty("op_subgraph_hash",
                      classified.op_subgraph_hash[ci].c_str());
     js.PrintProperty("self_hash", classified.self_hash[ci].c_str());
+    const auto dd_slot = hash_slots.find(classified.self_hash[ci]);
+    if (dd_slot != hash_slots.end()) {
+      js.PrintProperty64("dd_slot", dd_slot->second);
+    }
 
     js.OpenArray("self_pp");
     for (intptr_t slot : facts.pool_indices) js.PrintValue64(slot);
@@ -3058,9 +3090,20 @@ void Dart_DumpSnapshotInformationShorebirdAsJson(
     js.CloseObject();
   }
   js.CloseArray();
+  if (!slot_hashes.empty()) {
+    js.OpenArray("dd_table");
+    for (const auto& entry : slot_hashes) {
+      js.OpenObject();
+      js.PrintProperty64("slot_index", entry.first);
+      js.PrintProperty("self_hash", entry.second.c_str());
+      js.CloseObject();
+    }
+    js.CloseArray();
+  }
   js.CloseObject();
-  
+
   js.Steal(out, out_len);
+  return true;
 }
 
 }  // namespace snapshot_analyzer

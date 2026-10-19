@@ -361,6 +361,14 @@ config("dart_libfuzzer_config") {
   ldflags = [ "-fsanitize=address,fuzzer" ]
 }
 
+config("dart_snapshot_analyzer_config") {
+  # The product analyzer exposes the disassembler; deployed AOT runtimes do not.
+  defines = [
+    "DART_SNAPSHOT_ANALYZER",
+    "FORCE_INCLUDE_DISASSEMBLER",
+  ]
+}
+
 source_set("dart_api") {
   public_configs = [ ":dart_public_config" ]
   sources = [

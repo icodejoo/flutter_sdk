@@ -7315,7 +7315,15 @@ DART_EXPORT bool Dart_ShorebirdLoadVmcode(const char* vmcode_path) {
 DART_EXPORT size_t Dart_SnapshotDataSize(const uint8_t* snapshot) {
   const dart::Snapshot* s = dart::Snapshot::SetupFromBuffer(snapshot);
   if (s == nullptr || !s->check_magic()) return 0;
-  return static_cast<size_t>(s->length());
+  // Shorebird's engine hands this size to the updater as a base region, and
+  // the patch was diffed against --dump_blobs, which counts the extra block
+  // that follows the snapshot. Its byte count (from the snapshot end) is a LE
+  // uint32 at the next 64-byte boundary; zero when there are no extras.
+  const size_t length = static_cast<size_t>(s->length());
+  const size_t aligned = (length + 63) & ~static_cast<size_t>(63);
+  uint32_t extra = 0;
+  memmove(&extra, snapshot + aligned, sizeof(extra));
+  return length + extra;
 }
 
 DART_EXPORT size_t Dart_SnapshotInstrSize(const uint8_t* snapshot) {

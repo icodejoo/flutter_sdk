@@ -152,9 +152,11 @@ void Disassembler::Disassemble(uword start,
                                DisassemblyFormatter* formatter,
                                const Code& code,
                                const CodeComments* comments) {
+#if defined(INCLUDE_IL_PRINTER)
   if (comments == nullptr) {
     comments = code.IsNull() ? &Code::Comments::New(0) : &code.comments();
   }
+#endif
   ASSERT(formatter != nullptr);
   char hex_buffer[kHexadecimalBufferSize];  // Instruction in hexadecimal form.
   char human_buffer[kUserReadableBufferSize];  // Human-readable instruction.
@@ -165,7 +167,7 @@ void Disassembler::Disassemble(uword start,
   while (pc < end) {
     const intptr_t offset = pc - start;
     const intptr_t old_comment_finger = comment_finger;
-    while (comment_finger < comments->Length() &&
+    while (comments != nullptr && comment_finger < comments->Length() &&
            comments->PCOffsetAt(comment_finger) <= offset) {
       formatter->Print("        ;; %s\n", comments->CommentAt(comment_finger));
       comment_finger++;

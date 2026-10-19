@@ -28,6 +28,7 @@ class Mappable {
 
   virtual bool SetPosition(uint64_t position) = 0;
   virtual bool ReadFully(void* dest, int64_t length) = 0;
+  virtual int64_t Length() const = 0;
 
   virtual ~Mappable() {}
 
@@ -59,6 +60,8 @@ class FileMappable : public Mappable {
     return file_->ReadFully(dest, length);
   }
 
+  int64_t Length() const override { return file_->Length(); }
+
  private:
   File* const file_;
   DISALLOW_COPY_AND_ASSIGN(FileMappable);
@@ -70,6 +73,8 @@ class MemoryMappable : public Mappable {
       : Mappable(), memory_(memory), size_(size), position_(memory) {}
 
   ~MemoryMappable() override {}
+
+  int64_t Length() const override { return static_cast<int64_t>(size_); }
 
   MappedMemory* Map(File::MapType type,
                     uint64_t position,
