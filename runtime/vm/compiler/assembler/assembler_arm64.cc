@@ -1294,7 +1294,9 @@ void Assembler::LoadDFromOffset(VRegister dest, Register base, int32_t offset) {
     fldrd(dest, PrepareLargeOffset(base, offset, kDWord, type));
   };
   if (base == PP) {
-    PadLoadStore(emit, base, offset, kEightBytes, Address::Offset);
+    // kDWord, as emitted: the counter gives kEightBytes the word ladder, which
+    // disagrees with PrepareLargeOffset at an offset of exactly 2^24.
+    PadLoadStore(emit, base, offset, kDWord, Address::Offset);
   } else {
     emit();
   }

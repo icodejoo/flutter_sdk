@@ -63,7 +63,7 @@ static int32_t OffsetOfIndex(intptr_t index) {
       compiler::target::ObjectPool::element_offset(index));
 }
 
-// The bare emitter for each kind, with no padding.
+// The emitter for each kind. They pad themselves; MeasuredCount looks past it.
 static void EmitRaw(compiler::Assembler* a, int32_t kind, intptr_t index) {
   const int32_t offset = OffsetOfIndex(index);
   switch (kind) {
@@ -92,14 +92,22 @@ static void EmitRaw(compiler::Assembler* a, int32_t kind, intptr_t index) {
 
 // How many instructions the emitter really uses, measured rather than reasoned
 // about. This is the number ObjectPoolEditor::InstructionCountNoPadding is
-// supposed to predict.
+// supposed to predict. The emitters pad themselves in every mode, so the
+// count stops at the trailing NOPs; a real load or store never ends in one.
 static intptr_t MeasuredCount(int32_t kind, intptr_t index) {
   compiler::ObjectPoolBuilder pool_builder;
   compiler::Assembler assembler(&pool_builder);
   assembler.set_constant_pool_allowed(true);
   const intptr_t before = assembler.CodeSize();
   EmitRaw(&assembler, kind, index);
-  return (assembler.CodeSize() - before) / Instr::kInstrSize;
+  const uint32_t* words =
+      reinterpret_cast<const uint32_t*>(assembler.CodeAddress(before));
+  intptr_t count = (assembler.CodeSize() - before) / Instr::kInstrSize;
+  while (count > 0 &&
+         words[count - 1] == static_cast<uint32_t>(Instr::kNopInstruction)) {
+    count--;
+  }
+  return count;
 }
 
 // Assemble a padded access -- the same emitter and the same PadLoadStore call

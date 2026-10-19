@@ -27,6 +27,21 @@ namespace compiler {
   EXPECT_STREQ(expected, test->RelativeDisassembly())
 #endif
 
+// Shorebird: the pool emitters pad themselves to a fixed footprint in every
+// mode, so their unpadded emission is whatever precedes the trailing NOPs. A
+// real load or store never ends in one.
+static intptr_t UnpaddedInstructionCount(compiler::Assembler* assembler,
+                                         intptr_t start) {
+  const uint32_t* words =
+      reinterpret_cast<const uint32_t*>(assembler->CodeAddress(start));
+  intptr_t count = (assembler->CodeSize() - start) / Instr::kInstrSize;
+  while (count > 0 &&
+         words[count - 1] == static_cast<uint32_t>(Instr::kNopInstruction)) {
+    count--;
+  }
+  return count;
+}
+
 // Shorebird's ObjectPoolEditor asks how many instructions a load from a given
 // offset costs, so it can tell whether moving a pool entry changes code size.
 // The answer has to match what the assembler really emits, so this checks it
@@ -71,8 +86,7 @@ ISOLATE_UNIT_TEST_CASE(Arm64InstructionCountForLoadStoreFromOffset) {
       } else {
         assembler.LoadWordFromPoolIndex(R0, index);
       }
-      const intptr_t emitted =
-          (assembler.CodeSize() - before) / Instr::kInstrSize;
+      const intptr_t emitted = UnpaddedInstructionCount(&assembler, before);
 
       const intptr_t counted =
           compiler::Assembler::InstructionCountForLoadStoreFromOffset(
@@ -94,7 +108,7 @@ ISOLATE_UNIT_TEST_CASE(Arm64InstructionCountForLoadStoreFromOffset) {
       compiler::Assembler assembler(&pool_builder);
       const intptr_t before = assembler.CodeSize();
       assembler.LoadDFromOffset(V0, PP, offset);
-      EXPECT_EQ((assembler.CodeSize() - before) / Instr::kInstrSize,
+      EXPECT_EQ(UnpaddedInstructionCount(&assembler, before),
                 compiler::Assembler::InstructionCountForLoadStoreFromOffset(
                     offset, compiler::kDWord));
     }
@@ -103,7 +117,7 @@ ISOLATE_UNIT_TEST_CASE(Arm64InstructionCountForLoadStoreFromOffset) {
       compiler::Assembler assembler(&pool_builder);
       const intptr_t before = assembler.CodeSize();
       assembler.LoadQFromOffset(V0, PP, offset);
-      EXPECT_EQ((assembler.CodeSize() - before) / Instr::kInstrSize,
+      EXPECT_EQ(UnpaddedInstructionCount(&assembler, before),
                 compiler::Assembler::InstructionCountForLoadStoreFromOffset(
                     offset, compiler::kQWord));
     }
@@ -138,7 +152,7 @@ ISOLATE_UNIT_TEST_CASE(Arm64PadLoadStore) {
     compiler::Assembler bare(&bare_pool);
     bare.set_constant_pool_allowed(true);
     bare.LoadWordFromPoolIndex(R3, index);
-    const intptr_t natural = bare.CodeSize() / Instr::kInstrSize;
+    const intptr_t natural = UnpaddedInstructionCount(&bare, 0);
     EXPECT(natural >= 1);
     EXPECT(natural <=
            compiler::Assembler::kObjectPoolLoadStoreMinInstructionCount);
@@ -213,17 +227,17 @@ ISOLATE_UNIT_TEST_CASE(Arm64PadLoadStoreRemainsDecodable) {
       compiler::Assembler bare(&pool_builder);
       bare.set_constant_pool_allowed(true);
       bare.LoadWordFromPoolIndex(R3, index);
-      natural = bare.CodeSize() / Instr::kInstrSize;
+      natural = UnpaddedInstructionCount(&bare, 0);
+      // The end of the real instructions, as if there were no padding.
       dart::InstructionPattern::DecodeLoadWordFromPool(
-          reinterpret_cast<uword>(bare.CodeAddress(0)) + bare.CodeSize(),
+          reinterpret_cast<uword>(bare.CodeAddress(0)) +
+              natural * Instr::kInstrSize,
           &bare_reg, &bare_index);
     }
     EXPECT_EQ(R3, bare_reg);
     EXPECT_EQ(index, bare_index);
 
-    // Now the same load with the gate open, which is what an AOT snapshot gets.
-    const bool saved = FLAG_precompiled_mode;
-    FLAG_precompiled_mode = true;
+    // Now the padded footprint every snapshot gets.
     Register padded_reg = kNoRegister;
     intptr_t padded_index = -1;
     intptr_t footprint = 0;
@@ -239,7 +253,6 @@ ISOLATE_UNIT_TEST_CASE(Arm64PadLoadStoreRemainsDecodable) {
           reinterpret_cast<uword>(padded.CodeAddress(0)) + padded.CodeSize(),
           &padded_reg, &padded_index);
     }
-    FLAG_precompiled_mode = saved;
 
     EXPECT_EQ(compiler::Assembler::kObjectPoolLoadStoreMinInstructionCount,
               footprint);
@@ -263,16 +276,16 @@ ISOLATE_UNIT_TEST_CASE(Arm64PadLoadStoreDoubleWordRemainsDecodable) {
       compiler::Assembler bare(&pool_builder);
       bare.set_constant_pool_allowed(true);
       bare.LoadDoubleWordFromPoolIndex(R3, R4, index);
+      const intptr_t natural = UnpaddedInstructionCount(&bare, 0);
       dart::InstructionPattern::DecodeLoadDoubleWordFromPool(
-          reinterpret_cast<uword>(bare.CodeAddress(0)) + bare.CodeSize(),
+          reinterpret_cast<uword>(bare.CodeAddress(0)) +
+              natural * Instr::kInstrSize,
           &bare_lower, &bare_upper, &bare_index);
     }
     EXPECT_EQ(R3, bare_lower);
     EXPECT_EQ(R4, bare_upper);
     EXPECT_EQ(index, bare_index);
 
-    const bool saved = FLAG_precompiled_mode;
-    FLAG_precompiled_mode = true;
     Register padded_lower = kNoRegister, padded_upper = kNoRegister;
     intptr_t padded_index = -1;
     intptr_t footprint = 0;
@@ -286,7 +299,6 @@ ISOLATE_UNIT_TEST_CASE(Arm64PadLoadStoreDoubleWordRemainsDecodable) {
           reinterpret_cast<uword>(padded.CodeAddress(0)) + padded.CodeSize(),
           &padded_lower, &padded_upper, &padded_index);
     }
-    FLAG_precompiled_mode = saved;
 
     EXPECT_EQ(compiler::Assembler::kObjectPoolLoadStoreMinInstructionCount,
               footprint);
