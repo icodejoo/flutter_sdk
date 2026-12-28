@@ -7,15 +7,26 @@ import 'package:kernel/ast.dart';
 import 'procedure_attributes.dart';
 
 // Information associated with a selector, used by the dispatch table generator.
+//
+// Shorebird's encoding (read out of their gen_snapshot, see
+// runtime/vm/compiler/frontend/kernel_translation_helper.h): bit 2 says a
+// string reference follows the word, and the call count starts at bit 3. Their
+// front end writes that string, a 64-char hex digest, for selectors that get a
+// dispatch table row. How the digest is computed is not reconstructed yet, so
+// [name] is only round-tripped here, never invented.
 class TableSelectorInfo {
   static const int _calledOnNullBit = 1 << 0;
   static const int _tornOffBit = 1 << 1;
-  static const int _callCountShift = 2;
+  static const int _hasNameBit = 1 << 2;
+  static const int _callCountShift = 3;
   static const int _flagsMask = (1 << _callCountShift) - 1;
   static const int _callCountBits = 30 - _callCountShift;
   static const int _maxCallCount = (1 << _callCountBits) - 1;
 
   int _flagsAndCallCount;
+
+  /// 选择器的稳定键（Shorebird 前端写的十六进制摘要）；没有则为 null。
+  String? name;
 
   bool get calledOnNull => (_flagsAndCallCount & _calledOnNullBit) != 0;
   set calledOnNull(bool value) {
@@ -43,10 +54,17 @@ class TableSelectorInfo {
   TableSelectorInfo() : _flagsAndCallCount = 0;
 
   TableSelectorInfo.readFromBinary(BinarySource source)
-    : _flagsAndCallCount = source.readUInt30();
+    : _flagsAndCallCount = source.readUInt30() {
+    if ((_flagsAndCallCount & _hasNameBit) != 0) {
+      _flagsAndCallCount &= ~_hasNameBit;
+      name = source.readStringReference();
+    }
+  }
 
   void writeToBinary(BinarySink sink) {
-    sink.writeUInt30(_flagsAndCallCount);
+    final String? name = this.name;
+    sink.writeUInt30(_flagsAndCallCount | (name != null ? _hasNameBit : 0));
+    if (name != null) sink.writeStringReference(name);
   }
 }
 

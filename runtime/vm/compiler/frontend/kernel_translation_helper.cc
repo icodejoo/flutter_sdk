@@ -2133,6 +2133,10 @@ void TableSelectorMetadataHelper::ReadTableSelectorInfo(
   info->call_count = flags_and_call_count >> kCallCountShift;
   info->called_on_null = (flags_and_call_count & kCalledOnNullBit) != 0;
   info->torn_off = (flags_and_call_count & kTornOffBit) != 0;
+  if ((flags_and_call_count & kHasNameBit) != 0) {
+    const StringIndex name = helper_->ReadStringReference();
+    info->name = H.DartString(name, Heap::kOld).ToCString();
+  }
 }
 
 UnboxingInfoMetadataHelper::UnboxingInfoMetadataHelper(

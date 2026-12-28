@@ -1199,6 +1199,12 @@ struct TableSelectorInfo {
   int call_count = 0;
   bool called_on_null = true;
   bool torn_off = true;
+  // Shorebird: the selector's stable key, a 64-char hex digest the front end
+  // writes for selectors that get a dispatch table row (797 of 12265 on the
+  // e2e app). nullptr when absent. Theirs is a std::string inside a 0x20-byte
+  // entry (gen_snapshot_arm64 DispatchTableGenerator::Initialize, 0x1002428b4);
+  // this array lives in a zone and never runs destructors, so a zone string.
+  const char* name = nullptr;
 };
 
 // Collection of table selector information for all selectors in the program.
@@ -1224,9 +1230,14 @@ class TableSelectorMetadataHelper : public MetadataHelper {
   TableSelectorMetadata* GetTableSelectorMetadata(Zone* zone);
 
  private:
-  static constexpr uint8_t kCalledOnNullBit = 1 << 0;
-  static constexpr uint8_t kTornOffBit = 1 << 1;
-  static constexpr intptr_t kCallCountShift = 2;
+  // Shorebird's layout of the per-selector word, read out of their
+  // gen_snapshot (DispatchTableGenerator::Initialize, 0x1002429d4..0x1002429f0):
+  // bit 2 says a string reference follows, and the call count moved up a bit.
+  // Upstream's reader on their kernels desyncs at the first named selector.
+  static constexpr uint32_t kCalledOnNullBit = 1 << 0;
+  static constexpr uint32_t kTornOffBit = 1 << 1;
+  static constexpr uint32_t kHasNameBit = 1 << 2;
+  static constexpr intptr_t kCallCountShift = 3;
 
   void ReadTableSelectorInfo(TableSelectorInfo* info);
 
