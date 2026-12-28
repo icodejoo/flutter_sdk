@@ -2948,52 +2948,45 @@ bool Dart_DumpSnapshotInformationShorebirdAsJson(
   
   JSONWriter js;
   js.OpenObject();
-  js.PrintProperty("shorebird", "true");
+  // Shorebird 3.14.4 prints this as a JSON boolean (3.12.2 printed "true").
+  js.PrintPropertyBool("shorebird", true);
   
-  // snapshot_data section, in Shorebird's schema and key order. Reverse-
-  // engineered from their analyze_snapshot (F145): lengths are ELF region
-  // distances, hashes are Jenkins one-at-a-time seeded with the length and
-  // without the final avalanche, and every value is printed as a string.
-  // The VM instructions hash skips the first 256 bytes and stops at 64 KiB;
-  // only regions longer than 64 KiB have been observed, so the formula below
-  // is unverified for shorter ones.
+  // snapshot_data section, in Shorebird's schema and key order (F145, updated
+  // for 3.14). Dart 3.14 removed the standalone VM snapshot (upstream
+  // d36adbacafe), and Shorebird's 3.14.4 analyze_snapshot (1.6.161 / Flutter
+  // 3.50.4) changed the section accordingly: the old lengths and Jenkins
+  // hashes are gone; it prints the VM region addresses as "0x0", the mapped
+  // isolate data/instructions addresses, the Dart version, the 32-character
+  // snapshot version and the snapshot feature string, every value a string.
+  // Observed key order: vm_data, vm_instructions, isolate_data,
+  // isolate_instructions, dart_version, snapshot_version, features.
   {
-#error FHP-REBASE-TODO(0177): Confirm F145 VM hash ranges for the unified 3.14 snapshot
-    const uint8_t* vm_data = info.snapshot_data;
-    const uint8_t* vm_instr = info.snapshot_text;
-    // No standalone VM regions exist. Confirm the wire contract before use.
-    const intptr_t vm_data_length = 0;
-    const intptr_t vm_instr_length = 0;
-    constexpr intptr_t kAdjustedStart = 256;
-    constexpr intptr_t kAdjustedLimit = 64 * KB;
-    const intptr_t adjusted_length = Utils::Maximum<intptr_t>(
-        Utils::Minimum(vm_instr_length, kAdjustedLimit) - kAdjustedStart, 0);
-    auto hash = [](const uint8_t* bytes, intptr_t length) {
-      uint32_t h = static_cast<uint32_t>(length);
-      for (intptr_t i = 0; i < length; i++) {
-        h += bytes[i];
-        h += h << 10;
-        h ^= h >> 6;
-      }
-      return h;
-    };
-    constexpr intptr_t kVersionOffset = 20;
+    const uint8_t* isolate_data = info.snapshot_data;
+    const uint8_t* isolate_instr = info.snapshot_text;
+    constexpr intptr_t kVersionOffset = Snapshot::kHeaderSize;
     constexpr intptr_t kVersionLength = 32;
+    constexpr intptr_t kMaxFeaturesLength = 1024;
+    const char* features =
+        reinterpret_cast<const char*>(isolate_data + kVersionOffset +
+                                      kVersionLength);
+    const intptr_t features_length = strnlen(features, kMaxFeaturesLength);
     js.OpenObject("snapshot_data");
+    js.PrintProperty("vm_data", "0x0");
+    js.PrintProperty("vm_instructions", "0x0");
+    js.PrintfProperty("isolate_data", "0x%" Px,
+                      reinterpret_cast<uword>(isolate_data));
+    js.PrintfProperty("isolate_instructions", "0x%" Px,
+                      reinterpret_cast<uword>(isolate_instr));
     js.PrintProperty("dart_version", Version::String());
     js.PrintfProperty("snapshot_version", "%.*s",
                       static_cast<int>(kVersionLength),
-                      reinterpret_cast<const char*>(vm_data + kVersionOffset));
-    js.PrintfProperty("adjusted_vm_instructions_length", "%" Pd,
-                      adjusted_length);
-    js.PrintfProperty("vm_data_length", "%" Pd, vm_data_length);
-    js.PrintfProperty("adjusted_vm_instructions_hash", "%u",
-                      hash(adjusted_length == 0 ? nullptr : vm_instr + kAdjustedStart,
-                           adjusted_length));
-    js.PrintfProperty("vm_data_hash", "%u", hash(vm_data, vm_data_length));
+                      reinterpret_cast<const char*>(isolate_data +
+                                                    kVersionOffset));
+    js.PrintfProperty("features", "%.*s", static_cast<int>(features_length),
+                      features);
     js.CloseObject();
   }
-  
+
   // One scan up front, because the callee edges need every entry's targets
   // resolved against every entry's extent.
   std::vector<ShorebirdCodeFacts> all_facts;
