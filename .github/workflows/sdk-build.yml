@@ -89,8 +89,19 @@ jobs:
         working-directory: ${{ runner.temp }}/dart/sdk
         run: |
           set -o pipefail
-          out/ReleaseSIMARM64/run_vm_tests --list | wc -l
-          out/ReleaseSIMARM64/run_vm_tests All 2>&1 | tail -40 | tee "$RUNNER_TEMP/run_vm_tests.log"
+          # tools/test.py 按上游状态文件区分预期/意外失败；并行跑 vm/cc 全部用例
+          set +e
+          python3 tools/test.py -m release -a simarm64 --progress=line vm/cc > "$RUNNER_TEMP/run_vm_tests.log" 2>&1
+          rc=$?
+          set -e
+          {
+            echo "### run_vm_tests (vm/cc, release simarm64): test.py exit $rc"
+            echo '```'
+            grep -E "^(FAILED|Done|=== )|unexpected|tests failed|\[[0-9]+:[0-9]+ \|" "$RUNNER_TEMP/run_vm_tests.log" | tail -40 || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          tail -60 "$RUNNER_TEMP/run_vm_tests.log"
+          exit $rc
 
       - name: Upload logs
         if: always()
