@@ -118,6 +118,25 @@ jobs:
           tail -60 "$RUNNER_TEMP/run_vm_tests.log"
           exit $rc
 
+      # Linux 上的工具二进制留作对照（例如同一份 app.dill 在原版与复刻版 gen_snapshot 上的行为）。
+      - name: Collect tool binaries
+        if: always() && runner.os == 'Linux'
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          for t in gen_snapshot dartaotruntime analyze_snapshot; do
+            f="$RUNNER_TEMP/dart/sdk/${{ matrix.out }}/$t"
+            [ -f "$f" ] && cp "$f" "$RUNNER_TEMP/bin/" || true
+          done
+          ls -la "$RUNNER_TEMP/bin"
+
+      - name: Upload tool binaries
+        if: always() && runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: sdk-bin-${{ matrix.name }}
+          retention-days: 3
+          path: ${{ runner.temp }}/bin
+
       - name: Upload logs
         if: always()
         uses: actions/upload-artifact@v4
