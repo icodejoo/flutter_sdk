@@ -21,6 +21,12 @@ on:
         description: 开 LTO（发布形态；关掉链接快很多）
         type: boolean
         default: false
+      dart_git_info:
+        description: >-
+          VM 内嵌 git 哈希（默认关）。关掉时 SDK 哈希为 0000000000，VM 跳过 kernel 的 SDK 哈希校验，
+          才能接受钉住的 Shorebird 前端编出的 app.dill（其哈希是他们 dart-sdk 的提交）。kernel 格式版本校验不受影响。
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -117,10 +123,13 @@ jobs:
         working-directory: ${{ runner.temp }}/flutter/engine/src
         env:
           LTO: ${{ inputs.lto }}
+          GIT_INFO: ${{ inputs.dart_git_info }}
         run: |
           lto_flag=--no-lto
           test "$LTO" = true && lto_flag=
-          ./flutter/tools/gn --android --android-cpu=arm64 --runtime-mode=release $lto_flag --no-prebuilt-dart-sdk --no-rbe
+          git_flag=--no-dart-version-git-info
+          test "$GIT_INFO" = true && git_flag=
+          ./flutter/tools/gn --android --android-cpu=arm64 --runtime-mode=release $lto_flag $git_flag --no-prebuilt-dart-sdk --no-rbe
 
       - name: ninja
         working-directory: ${{ runner.temp }}/flutter/engine/src
