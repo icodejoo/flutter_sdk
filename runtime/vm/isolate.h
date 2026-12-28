@@ -35,6 +35,7 @@
 #include "vm/random.h"
 #include "vm/roots.h"
 #include "vm/service.h"
+#include "vm/shorebird/shorebird.h"
 #include "vm/tags.h"
 #include "vm/thread.h"
 #include "vm/thread_pool.h"
@@ -185,7 +186,15 @@ class IsolateGroupSource {
         script_kernel_buffer(nullptr),
         script_kernel_size(-1),
         loaded_blobs_(nullptr),
-        num_blob_loads_(0) {}
+        num_blob_loads_(0) {
+    // 引擎只保证输入 header 在创建组期间有效。同组的所有 isolate 共用副本。
+    if (flags.link_header_size > 0) {
+      link_oracle =
+          LinkOracle::fromBuffer(flags.link_header, flags.link_header_size);
+    }
+    this->flags.link_header = link_oracle ? link_oracle->header() : nullptr;
+    this->flags.link_header_size = link_oracle ? link_oracle->header_size() : 0;
+  }
   ~IsolateGroupSource() {
     free(script_uri);
     free(name);
@@ -203,6 +212,11 @@ class IsolateGroupSource {
   const uint8_t* kernel_buffer;
   const intptr_t kernel_buffer_size;
   Dart_IsolateFlags flags;
+  std::unique_ptr<LinkOracle> link_oracle;
+#if defined(DART_PRECOMPILER)
+  // 预编译启动后不能再替换混淆映射。
+  bool precompile_started = false;
+#endif
 
   // The kernel buffer used in `Dart_LoadScriptFromKernel`.
   const uint8_t* script_kernel_buffer;
@@ -1966,6 +1980,10 @@ class ActiveIsolateScope : public StackResource {
 // the base the patch was linked against, or the patch itself. UnwrapEntryPoint
 // answers whether an address is one of the wrappers handed out for this group,
 // and if so what it stands for.
+// 返回调用地址所属的快照镜像和偏移，未命中时写零。
+Dart_StackFrameImage SnapshotFrameOffset(const IsolateGroup* group,
+                                         uword pc,
+                                         uint64_t* offset);
 bool InBaseSnapshot(IsolateGroup* group, uword pc);
 bool InPatchSnapshot(IsolateGroup* group, uword pc);
 bool UnwrapEntryPoint(IsolateGroup* group, uword entry_point, uword& target);

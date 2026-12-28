@@ -63,9 +63,11 @@ const UntaggedCompressedStackMaps::Payload* ReversePc::FindStackMapInGroup(
         tables->untag()->data()->untag()->element(i));
     auto map = InstructionsTable::FindStackMap(table, pc, code_start);
     if (map != nullptr) {
-      // Take global table from the first table.
-      table = static_cast<InstructionsTablePtr>(
-          tables->untag()->data()->untag()->element(0));
+      // 基线拥有独立的全局栈映射，延迟加载单元仍使用根表。
+      if (i != 0 && !InBaseSnapshot(group, pc)) {
+        table = static_cast<InstructionsTablePtr>(
+            tables->untag()->data()->untag()->element(0));
+      }
       *global_table = InstructionsTable::GetCanonicalStackMap(table);
       return map;
     }

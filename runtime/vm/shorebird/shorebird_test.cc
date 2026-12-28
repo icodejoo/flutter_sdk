@@ -5,14 +5,18 @@
 #include "vm/shorebird/shorebird.h"
 
 #include <cstring>
+#include <thread>
 #include <utility>
 #include <vector>
 
-#include <unistd.h>
-
 #include "include/dart_api.h"
 #include "vm/app_snapshot.h"
+#if defined(DART_PRECOMPILER) && !defined(TARGET_ARCH_IA32)
+#include "vm/compiler/aot/precompiler.h"
+#endif
+#include "vm/dart_api_impl.h"
 #include "vm/shorebird/wrapper.h"
+#include "vm/stub_code.h"
 #include "vm/unit_test.h"
 
 namespace dart {
@@ -325,216 +329,320 @@ VM_UNIT_TEST_CASE(LinkOracle_DuplicateRowKeepsTheFirstPairing) {
             oracle->RunTargetFromPatchOffset(128).offset);
 }
 
-VM_UNIT_TEST_CASE(LinkOracle_SharedIsNullUntilInstalled) {
-  // Install() takes ownership, so save and restore nothing -- instead assert
-  // the transition and then clear, leaving the process as it was found.
-  LinkOracle::Install(nullptr);
-  EXPECT(LinkOracle::shared() == nullptr);
-
-  const std::vector<uint8_t> bytes = MakeHeader({{128, 52016}});
-  LinkOracle::Install(LinkOracle::fromBuffer(bytes.data(), bytes.size()));
-  EXPECT(LinkOracle::shared() != nullptr);
-  EXPECT(LinkOracle::shared()->HasPatch());
-  EXPECT_EQ(LinkOracle::shared(), LinkOracle::shared());
-
-  LinkOracle::Install(nullptr);
-  EXPECT(LinkOracle::shared() == nullptr);
+// 对应 3.14 引擎的 SBLT 固定头和按列存储的 LEB128 段。
+static std::vector<uint8_t> MakeRunHeader() {
+  // patch [130,133) -> base [10,13), patch [135,136) -> base [5,6).
+  const uint8_t header[] = {'S', 'B', 'L',  'T', 19, 0,  0,    0, 2, 0,
+                            0,   0,   0x82, 1,   2,  10, 0x78, 2, 0};
+  auto bytes = MakeHeader({});
+  memcpy(bytes.data(), header, sizeof(header));
+  return bytes;
 }
 
-// The three C entry points the embedder actually calls. Their engine reaches
-// the whole patch-loading path through these and nothing else:
-// PatchCacheEntry::Create calls Shorebird_ReadLinkHeader and passes the result
-// straight to Dart_LoadELF, and SetBaseSnapshot calls
-// Shorebird_SetBaseSnapshots. Both call sites are open source, which is how the
-// argument order and the use of the return value are known rather than guessed.
-VM_UNIT_TEST_CASE(Shorebird_ReadLinkHeaderInstallsTheOracle) {
-  LinkOracle::Install(nullptr);
-  EXPECT(LinkOracle::shared() == nullptr);
-
-  const std::vector<uint8_t> bytes = MakeHeader({{128, 52016}, {256, 52100}});
-  const int elf_offset =
-      Shorebird_ReadLinkHeader(bytes.data(), bytes.size());
-
-  // The ELF starts where the header ends -- that is the contract with
-  // Dart_LoadELF, whose second argument this becomes.
-  EXPECT_EQ(static_cast<int>(LinkOracle::ReadHeaderSize(bytes.data(),
-                                                        bytes.size())),
-            elf_offset);
-  EXPECT(elf_offset > 0);
-
-  // Installed, and carrying the table that was handed in.
-  EXPECT(LinkOracle::shared() != nullptr);
-  EXPECT(LinkOracle::shared()->HasPatch());
-  EXPECT_EQ(static_cast<intptr_t>(2), LinkOracle::shared()->entry_count());
-
-  LinkOracle::Install(nullptr);
+ISOLATE_UNIT_TEST_CASE(Shorebird_LinkHeaderOffsetIsPure) {
+  const auto* source = thread->isolate_group()->source();
+  EXPECT(source->link_oracle == nullptr);
+  auto bytes = MakeRunHeader();
+  const int offset = Shorebird_LinkHeaderOffset(bytes.data(), bytes.size());
+  EXPECT_EQ(static_cast<int>(kTestSnapshotAlignment), offset);
+  EXPECT_EQ(0, Shorebird_LinkHeaderOffset(bytes.data() + offset, 4));
+  EXPECT_EQ(0, Shorebird_LinkHeaderOffset(nullptr, 0));
+  EXPECT_EQ(-1, Shorebird_LinkHeaderOffset(bytes.data(), offset));
+  EXPECT_EQ(-1, Shorebird_LinkHeaderOffset(bytes.data(), 11));
+  bytes[18] = 0x80;
+  EXPECT_EQ(-1, Shorebird_LinkHeaderOffset(bytes.data(), bytes.size()));
+  bytes[4] = 12;
+  bytes[8] = 0;
+  EXPECT_EQ(offset, Shorebird_LinkHeaderOffset(bytes.data(), bytes.size()));
+  const auto legacy = MakeHeader({{128, 52016}});
+  EXPECT_EQ(offset, Shorebird_LinkHeaderOffset(legacy.data(), legacy.size()));
+  EXPECT(source->link_oracle == nullptr);
 }
 
-// A buffer with no usable header has to come back as zero rather than as a
-// failure: their caller feeds the result to Dart_LoadELF, and zero is what
-// loads the file as a plain ELF.
-VM_UNIT_TEST_CASE(Shorebird_ReadLinkHeaderRejectsGarbage) {
-  LinkOracle::Install(nullptr);
-
-  const uint8_t truncated[3] = {0xff, 0xff, 0xff};
-  EXPECT_EQ(0, Shorebird_ReadLinkHeader(truncated, sizeof(truncated)));
-  EXPECT(LinkOracle::shared() == nullptr);
+ISOLATE_UNIT_TEST_CASE(Shorebird_LinkRunsUseInstructionIndices) {
+  auto bytes = MakeRunHeader();
+  auto oracle = LinkOracle::fromBuffer(bytes.data(), kTestSnapshotAlignment);
+  EXPECT(oracle != nullptr);
+  if (!oracle) return;
+  EXPECT(oracle->RunTargetFromPatchIndex(129).is_sim());
+  EXPECT_EQ(10, oracle->RunTargetFromPatchIndex(130).offset);
+  EXPECT_EQ(12, oracle->RunTargetFromPatchIndex(132).offset);
+  EXPECT(oracle->RunTargetFromPatchIndex(133).is_sim());
+  EXPECT_EQ(5, oracle->RunTargetFromPatchIndex(135).offset);
+  EXPECT(oracle->RunTargetFromPatchIndex(136).is_sim());
+  bytes[16] = 0x70;  // Negative base index.
+  EXPECT(LinkOracle::fromBuffer(bytes.data(), bytes.size()) == nullptr);
 }
 
-// UsingLinking needs both halves. Theirs ands the oracle with two of the
-// base-snapshot globals, so neither one alone is enough.
-VM_UNIT_TEST_CASE(Shorebird_UsingLinkingNeedsBothHalves) {
-  LinkOracle::Install(nullptr);
-  Shorebird_SetBaseSnapshots(nullptr, nullptr, nullptr, nullptr);
-  EXPECT(!Shorebird_UsingLinking());
-
-  // Base snapshots alone.
-  const uint8_t a = 0, b = 0, c = 0, d = 0;
-  Shorebird_SetBaseSnapshots(&a, &b, &c, &d);
-  EXPECT(!Shorebird_UsingLinking());
-
-  // Oracle alone.
-  Shorebird_SetBaseSnapshots(nullptr, nullptr, nullptr, nullptr);
-  const std::vector<uint8_t> bytes = MakeHeader({{128, 52016}});
-  EXPECT(Shorebird_ReadLinkHeader(bytes.data(), bytes.size()) > 0);
-  EXPECT(!Shorebird_UsingLinking());
-
-  // Both.
-  Shorebird_SetBaseSnapshots(&a, &b, &c, &d);
-  EXPECT(Shorebird_UsingLinking());
-
-  LinkOracle::Install(nullptr);
-  Shorebird_SetBaseSnapshots(nullptr, nullptr, nullptr, nullptr);
+// The first 20 bytes of a link header their aot-tools wrote for a real 3.50
+// iOS patch (flutter_hot_patcher tools/tests/test_linker_sblt.py pins the same
+// bytes as OFFICIAL_HEADER, with runs (0,0,5561) and (5562,5562,2958)). The
+// synthetic header above checks the decoder against itself; this checks it
+// against their writer.
+ISOLATE_UNIT_TEST_CASE(Shorebird_LinkRunsDecodeTheirHeader) {
+  std::vector<uint8_t> bytes = {0x53, 0x42, 0x4c, 0x54, 0x14, 0x00, 0x00,
+                                0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x01,
+                                0x00, 0x01, 0xb8, 0x2b, 0x8d, 0x17};
+  bytes.resize(kTestSnapshotAlignment + 1, 0);  // Room for an ELF after it.
+  EXPECT_EQ(static_cast<int>(kTestSnapshotAlignment),
+            Shorebird_LinkHeaderOffset(bytes.data(), bytes.size()));
+  auto oracle = LinkOracle::fromBuffer(bytes.data(), kTestSnapshotAlignment);
+  EXPECT(oracle != nullptr);
+  if (!oracle) return;
+  EXPECT_EQ(0, oracle->RunTargetFromPatchIndex(0).offset);
+  EXPECT(oracle->RunTargetFromPatchIndex(0).is_cpu());
+  EXPECT_EQ(5560, oracle->RunTargetFromPatchIndex(5560).offset);
+  EXPECT(oracle->RunTargetFromPatchIndex(5561).is_sim());  // The gap.
+  EXPECT_EQ(5562, oracle->RunTargetFromPatchIndex(5562).offset);
+  EXPECT_EQ(8519, oracle->RunTargetFromPatchIndex(8519).offset);
+  EXPECT(oracle->RunTargetFromPatchIndex(8520).is_sim());  // Past the end.
 }
 
-
-// Dart_ShorebirdLoadVmcode is ours, not theirs -- it is the hook the Simulator
-// needs and has no counterpart in their DWARF. What it must not do is parse the
-// header a second time, which it used to, with a 65536-entry bound that
-// disagreed with LinkOracle's. This exercises the whole path against a real
-// file so that the delegation is checked rather than assumed.
-//
-// Both of the next two tests are per-configuration, and that is not a dodge --
-// the entry point itself is. Its whole body sits behind
-//   #if defined(SIMULATOR_AVAILABLE) && defined(TARGET_ARCH_ARM64)
-// in dart_api_impl.cc, because the last thing it does is hand the path to
-// Simulator::SetPendingVmcodeFile, which only that Simulator declares. In a
-// build with no Simulator compiled in, the #else can only `return false`, and
-// nothing installs an oracle. Asserting the linking behaviour there does not
-// test the entry point, it tests the wrong configuration: measured 2026-08-27,
-// both of these pass in xcodebuild/DebugSIMARM64 (dart_force_simulator = true)
-// and both fail in xcodebuild/ReleaseARM64, which is not one.
-//
-// So each test asserts the contract of the build it is compiled into. The #else
-// arms are deliberately positive assertions about the stub -- returns false,
-// installs nothing -- rather than an #if that quietly removes the test, because
-// "this configuration does not support it" is itself a claim worth checking.
-//
-// The dereferences are guarded. Before that, a failed EXPECT on shared() was
-// followed by shared()->entry_count() on a null pointer, so the whole binary
-// died of SIGSEGV and the two EXPECT lines that had already explained why
-// scrolled past inside a crash dump.
-VM_UNIT_TEST_CASE(Shorebird_LoadVmcodeGoesThroughReadLinkHeader) {
-  LinkOracle::Install(nullptr);
-
-  const std::vector<uint8_t> header =
-      MakeHeader({{128, 52016}, {256, 52100}, {384, 52184}});
-
-  char path[] = "/tmp/fhp_vmcode_XXXXXX";
-  const int fd = mkstemp(path);
-  EXPECT(fd >= 0);
-  if (fd < 0) return;
-  // The header, then something standing in for the ELF that follows it.
-  const std::vector<uint8_t> tail(4096, 0x7f);
-  EXPECT(write(fd, header.data(), header.size()) ==
-         static_cast<ssize_t>(header.size()));
-  EXPECT(write(fd, tail.data(), tail.size()) ==
-         static_cast<ssize_t>(tail.size()));
-  close(fd);
-
-#if defined(SIMULATOR_AVAILABLE) && defined(TARGET_ARCH_ARM64)
-  EXPECT(Dart_ShorebirdLoadVmcode(path));
-  EXPECT(LinkOracle::shared() != nullptr);
-  if (LinkOracle::shared() != nullptr) {
-    EXPECT_EQ(static_cast<intptr_t>(3), LinkOracle::shared()->entry_count());
-    EXPECT(LinkOracle::shared()->HasPatch());
-  }
-#else
-  // No Simulator compiled in: the stub refuses the file without reading it.
-  EXPECT(!Dart_ShorebirdLoadVmcode(path));
-  EXPECT(LinkOracle::shared() == nullptr);
-#endif
-
-  unlink(path);
-  LinkOracle::Install(nullptr);
+ISOLATE_UNIT_TEST_CASE(Shorebird_GroupOwnsLinkHeader) {
+  const auto* original = thread->isolate_group()->source();
+  EXPECT(original->link_oracle == nullptr);
+  TransitionVMToNative transition(thread);
+  std::thread([] {
+    Dart_IsolateFlags flags;
+    memset(&flags, 0xff, sizeof(flags));
+    Dart_IsolateFlagsInitialize(&flags);
+    EXPECT_EQ(DART_FLAGS_CURRENT_VERSION, flags.version);
+    EXPECT(flags.base_snapshot_data == nullptr);
+    EXPECT(flags.base_snapshot_instructions == nullptr);
+    EXPECT(flags.link_header == nullptr);
+    EXPECT_EQ(0, flags.link_header_size);
+    auto bytes = MakeRunHeader();
+    FakeInstructionsImage base;
+    flags.base_snapshot_data = bin::core_snapshot_data;
+    flags.base_snapshot_instructions = base.base();
+    flags.link_header = bytes.data();
+    flags.link_header_size =
+        Shorebird_LinkHeaderOffset(bytes.data(), bytes.size());
+    char* error = nullptr;
+    auto parent = Dart_CreateIsolateGroup(
+        nullptr, "linked", bin::core_snapshot_data, bin::core_snapshot_text,
+        &flags, nullptr, nullptr, &error);
+    EXPECT(parent != nullptr);
+    if (parent == nullptr) {
+      free(error);
+      return;
+    }
+    memset(bytes.data(), 0, bytes.size());
+    auto* source = Isolate::Current()->group()->source();
+    EXPECT(source->flags.link_header != flags.link_header);
+    EXPECT_EQ('S', source->flags.link_header[0]);
+    EXPECT_EQ(5, source->link_oracle->RunTargetFromPatchIndex(135).offset);
+    source->link_oracle->RecordEntry(130, 10);
+    EXPECT_EQ(10u, source->link_oracle->LinkedEntry(130));
+    EXPECT_EQ(0u, source->link_oracle->LinkedEntry(131));
+    Dart_ExitIsolate();
+    auto child = Dart_CreateIsolateInGroup(parent, "child", nullptr, nullptr,
+                                           nullptr, &error);
+    EXPECT(child != nullptr);
+    if (child != nullptr) {
+      EXPECT(Isolate::Current()->group()->source() == source);
+      Dart_IsolateFlags copy;
+      Isolate::Current()->FlagsCopyTo(&copy);
+      EXPECT(copy.base_snapshot_data == flags.base_snapshot_data);
+      EXPECT(copy.base_snapshot_instructions ==
+             flags.base_snapshot_instructions);
+      EXPECT(copy.link_header == source->flags.link_header);
+      EXPECT_EQ(flags.link_header_size, copy.link_header_size);
+      Dart_ShutdownIsolate();
+    } else {
+      free(error);
+    }
+    Dart_EnterIsolate(parent);
+    Dart_ShutdownIsolate();
+  }).join();
+  EXPECT(original->link_oracle == nullptr);
 }
 
-// A header that pairs nothing is well-formed. It loads, and the return value
-// says there is nothing to link rather than that the file was bad.
-//
-// False for two different reasons in the two configurations, which is why the
-// oracle is checked and not just the return value: with a Simulator the file
-// loaded and there is nothing to link, without one the file was never read.
-VM_UNIT_TEST_CASE(Shorebird_LoadVmcodeEmptyTableLoadsButHasNoPatch) {
-  LinkOracle::Install(nullptr);
-
-  const std::vector<uint8_t> header = MakeHeader({});
-  char path[] = "/tmp/fhp_vmcode_XXXXXX";
-  const int fd = mkstemp(path);
-  EXPECT(fd >= 0);
-  if (fd < 0) return;
-  EXPECT(write(fd, header.data(), header.size()) ==
-         static_cast<ssize_t>(header.size()));
-  close(fd);
-
-  EXPECT(!Dart_ShorebirdLoadVmcode(path));
-#if defined(SIMULATOR_AVAILABLE) && defined(TARGET_ARCH_ARM64)
-  EXPECT(LinkOracle::shared() != nullptr);
-  if (LinkOracle::shared() != nullptr) {
-    EXPECT(!LinkOracle::shared()->HasPatch());
-  }
-#else
-  EXPECT(LinkOracle::shared() == nullptr);
-#endif
-
-  unlink(path);
-  LinkOracle::Install(nullptr);
-}
-
-
-// The base instruction range. Thread::base_instructions_entry_point_ and
-// _end_ have had accessors and an offset getter since they were ported and
-// nothing ever wrote to them; SetupDartMutatorStateDependingOnSnapshot does
-// now, from these.
-//
-// Zero when no base is set is the case that matters: every unpatched app takes
-// it, and a non-zero range there would tell generated code that arbitrary pcs
-// belong to a base that is not there.
-VM_UNIT_TEST_CASE(Shorebird_BaseInstructionRangeIsZeroWithoutABase) {
-  Shorebird_SetBaseSnapshots(nullptr, nullptr, nullptr, nullptr);
-  EXPECT_EQ(static_cast<uword>(0), BaseSnapshotInstructions());
-  EXPECT_EQ(static_cast<uword>(0), BaseSnapshotInstructionsEnd());
-}
-
-// With a base set, the start is the image itself and the end is past it, at
-// object_start() + object_size(). See FakeInstructionsImage for why this cannot
-// use the process's own snapshot blobs: they are zero-length in this binary.
-VM_UNIT_TEST_CASE(Shorebird_BaseInstructionRangeSpansTheImage) {
+ISOLATE_UNIT_TEST_CASE(Shorebird_BaseInstructionRange) {
+  auto* group = thread->isolate_group();
+  EXPECT_EQ(static_cast<uword>(0), BaseSnapshotInstructions(group));
+  EXPECT_EQ(static_cast<uword>(0), BaseSnapshotInstructionsEnd(group));
   FakeInstructionsImage image;
-  const uint8_t* const instructions = image.base();
-  Shorebird_SetBaseSnapshots(instructions, instructions, instructions,
-                             instructions);
-
-  const uword start = BaseSnapshotInstructions();
-  const uword end = BaseSnapshotInstructionsEnd();
-  EXPECT_EQ(image.start(), start);
-  // Exactly one image away, not merely "greater". The old assertion was
-  // `end > start`, which a garbage ImageSize satisfies just as well.
-  EXPECT_EQ(image.end(), end);
-
-  Shorebird_SetBaseSnapshots(nullptr, nullptr, nullptr, nullptr);
+  group->source()->flags.base_snapshot_instructions = image.base();
+  EXPECT_EQ(image.start(), BaseSnapshotInstructions(group));
+  EXPECT_EQ(image.end(), BaseSnapshotInstructionsEnd(group));
+  group->source()->flags.base_snapshot_instructions = nullptr;
 }
 
+ISOLATE_UNIT_TEST_CASE(Shorebird_SnapshotSizes) {
+  alignas(kObjectStartAlignment) uint8_t data[2 * kObjectStartAlignment] = {};
+  auto* snapshot = reinterpret_cast<Snapshot*>(data);
+  snapshot->set_magic();
+  snapshot->set_kind(Snapshot::kFullAOT);
+  snapshot->set_length(kObjectStartAlignment - 1);
+  const uword size = kObjectStartAlignment;
+  memcpy(data + kObjectStartAlignment, &size, sizeof(size));
+  EXPECT_EQ(2 * kObjectStartAlignment - 1, Dart_SnapshotDataSize(data));
+  snapshot->set_kind(Snapshot::kFull);
+  EXPECT_EQ(kObjectStartAlignment - 1, Dart_SnapshotDataSize(data));
+  FakeInstructionsImage image;
+  EXPECT_EQ(FakeInstructionsImage::kSize, Dart_SnapshotInstrSize(image.base()));
+}
+
+ISOLATE_UNIT_TEST_CASE(Shorebird_ExceptionClassId) {
+  TransitionVMToNative transition(thread);
+  Dart_Handle value = Dart_NewInteger(42);
+  EXPECT_EQ(kSmiCid, Dart_GetExceptionClassId(value));
+  EXPECT_EQ(kSmiCid,
+            Dart_GetExceptionClassId(Dart_NewUnhandledExceptionError(value)));
+  EXPECT_EQ(0, Dart_GetExceptionClassId(nullptr));
+  EXPECT_EQ(0, Dart_GetExceptionClassId(Dart_Null()));
+  EXPECT_EQ(0, Dart_GetExceptionClassId(Dart_NewApiError("bad")));
+}
+
+ISOLATE_UNIT_TEST_CASE(Shorebird_StackTracePcOffsets) {
+  const auto& codes = Array::Handle(Array::New(4));
+  const auto& offsets = TypedData::Handle(TypedData::New(kUintPtrCid, 4));
+  codes.SetAt(0, StubCode::InvokeDartCode());
+  codes.SetAt(1, StubCode::AsynchronousGapMarker());
+  codes.SetAt(3, StubCode::InvokeDartCode());
+  const auto& parent = StackTrace::Handle(StackTrace::New(codes, offsets));
+  const auto& child =
+      StackTrace::Handle(StackTrace::New(codes, offsets, parent, true));
+  const auto& exception = String::Handle(String::New("crash"));
+  Dart_Handle trace = Api::NewHandle(thread, child.ptr());
+  Dart_Handle error =
+      Api::NewHandle(thread, UnhandledException::New(exception, child));
+  TransitionVMToNative transition(thread);
+  uint64_t pcs[] = {42, 42, 42, 42};
+  uint8_t images[] = {42, 42, 42, 42};
+  EXPECT_EQ(3, Dart_GetStackTracePcOffsets(trace, pcs, images, 4));
+  for (int i = 0; i < 3; ++i) {
+    EXPECT_EQ(Dart_StackFrameImage_None, images[i]);
+    EXPECT_EQ(0u, pcs[i]);
+  }
+  EXPECT_EQ(42, images[3]);
+  EXPECT_EQ(42u, pcs[3]);
+  EXPECT_EQ(1, Dart_GetStackTracePcOffsets(error, pcs, images, 1));
+  EXPECT_EQ(0, Dart_GetStackTracePcOffsets(trace, nullptr, images, 4));
+  EXPECT_EQ(0, Dart_GetStackTracePcOffsets(trace, pcs, nullptr, 4));
+  EXPECT_EQ(0, Dart_GetStackTracePcOffsets(trace, pcs, images, 0));
+  EXPECT_EQ(0, Dart_GetStackTracePcOffsets(Dart_Null(), pcs, images, 4));
+  EXPECT_EQ(0, Dart_GetStackTracePcOffsets(Dart_True(), pcs, images, 4));
+}
+
+ISOLATE_UNIT_TEST_CASE(Shorebird_StackTraceImageOffsets) {
+  FakeInstructionsImage patch;
+  FakeInstructionsImage base;
+  auto* group = thread->isolate_group();
+  auto* source = group->source();
+  const auto* saved_text = source->snapshot_text;
+  const auto* saved_base = source->flags.base_snapshot_instructions;
+  source->snapshot_text = patch.base();
+  source->flags.base_snapshot_instructions = base.base();
+  constexpr uword kPc = kObjectStartAlignment + 8;
+  uint64_t offset = 0;
+  EXPECT_EQ(Dart_StackFrameImage_Isolate,
+            SnapshotFrameOffset(group, patch.start() + kPc, &offset));
+  EXPECT_EQ(kPc, offset);
+  EXPECT_EQ(Dart_StackFrameImage_Base,
+            SnapshotFrameOffset(group, base.start() + kPc + 4, &offset));
+  EXPECT_EQ(kPc + 4, offset);
+  EXPECT_EQ(Dart_StackFrameImage_None,
+            SnapshotFrameOffset(group, base.end(), &offset));
+  EXPECT_EQ(0u, offset);
+  source->snapshot_text = saved_text;
+  source->flags.base_snapshot_instructions = saved_base;
+}
+
+ISOLATE_UNIT_TEST_CASE(Shorebird_LoadObfuscationMap) {
+  const uint8_t valid[] = R"( ["f\u006fo", "a"] )";
+  const uint8_t odd[] = R"(["bad"])";
+  const uint8_t trailing[] = "[]x";
+  {
+    TransitionVMToNative transition(thread);
+    auto result = Dart_LoadObfuscationMap(valid, sizeof(valid) - 1);
+#if defined(DART_PRECOMPILER) && !defined(TARGET_ARCH_IA32)
+    EXPECT_VALID(result);
+#else
+    EXPECT(Dart_IsError(result));
+#endif
+    EXPECT(Dart_IsError(Dart_LoadObfuscationMap(odd, sizeof(odd) - 1)));
+    EXPECT(
+        Dart_IsError(Dart_LoadObfuscationMap(trailing, sizeof(trailing) - 1)));
+    EXPECT(Dart_IsError(Dart_LoadObfuscationMap(nullptr, 0)));
+  }
+#if defined(DART_PRECOMPILER) && !defined(TARGET_ARCH_IA32)
+  auto** pairs = Obfuscator::SerializeMap(thread);
+  EXPECT(pairs != nullptr);
+  if (pairs == nullptr) return;
+  EXPECT_STREQ("foo", pairs[0]);
+  EXPECT_STREQ("a", pairs[1]);
+  EXPECT(pairs[2] == nullptr);
+  for (intptr_t i = 0; pairs[i] != nullptr; ++i)
+    delete[] pairs[i];
+  delete[] pairs;
+#endif
+}
+
+// 通过真实消息处理循环抛出异常，同时核对回调上下文和 sticky error。
+static void CheckUnhandledCallback(Thread* thread,
+                                   bool listen,
+                                   bool fatal = true,
+                                   bool system = false) {
+  if (listen) {
+    const auto& port =
+        SendPort::Handle(SendPort::New(thread->isolate()->main_port()));
+    thread->isolate()->AddErrorListener(port);
+  }
+  thread->isolate()->SetErrorsFatal(fatal);
+  TransitionVMToNative transition(thread);
+  const char* script = R"(
+    import 'dart:isolate';
+    @pragma('vm:entry-point', 'call')
+    void enqueue() {
+      final port = RawReceivePort();
+      port.handler = (_) { port.close(); throw 42; };
+      port.sendPort.send(null);
+    }
+  )";
+  auto lib = TestCase::LoadTestScript(script, nullptr);
+  EXPECT_VALID(lib);
+  EXPECT_VALID(Dart_Invoke(lib, NewString("enqueue"), 0, nullptr));
+  static thread_local int calls;
+  static thread_local bool notified;
+  calls = 0;
+  notified = !listen;
+  Dart_SetUnhandledExceptionCallback([](Dart_Handle error, bool listener) {
+    ++calls;
+    notified = listener;
+    EXPECT(Dart_CurrentIsolate() != nullptr);
+    EXPECT(Dart_IsUnhandledExceptionError(error));
+    EXPECT_EQ(kSmiCid, Dart_GetExceptionClassId(error));
+    EXPECT(Dart_IsInteger(Dart_ErrorGetException(error)));
+  });
+  auto& flags = thread->isolate_group()->source()->flags;
+  const bool saved_system = flags.is_system_isolate;
+  flags.is_system_isolate = system;
+  auto result = Dart_HandleMessage();
+  flags.is_system_isolate = saved_system;
+  Dart_SetUnhandledExceptionCallback(nullptr);
+  EXPECT_EQ(system ? 0 : 1, calls);
+  if (!system) EXPECT_EQ(listen, notified);
+  EXPECT_EQ(fatal && !listen, Dart_IsUnhandledExceptionError(result));
+  if (listen || !fatal) EXPECT_VALID(result);
+}
+
+ISOLATE_UNIT_TEST_CASE(Shorebird_UnhandledCallbackReturnsFatalError) {
+  CheckUnhandledCallback(thread, false);
+}
+
+ISOLATE_UNIT_TEST_CASE(Shorebird_UnhandledCallbackWithListener) {
+  CheckUnhandledCallback(thread, true);
+}
+
+ISOLATE_UNIT_TEST_CASE(Shorebird_UnhandledCallbackNonFatal) {
+  CheckUnhandledCallback(thread, false, /*fatal=*/false);
+}
+
+ISOLATE_UNIT_TEST_CASE(Shorebird_UnhandledCallbackSkipsSystemIsolate) {
+  CheckUnhandledCallback(thread, false, /*fatal=*/true, /*system=*/true);
+}
 
 // The base snapshot header parse, against a real snapshot: the one this test
 // binary was itself built from. ReadBaseInstructionsTable's other half needs a
@@ -728,12 +836,11 @@ ISOLATE_UNIT_TEST_CASE(Shorebird_PcQueriesAnswerForTheRightImage) {
   // No base set, so nothing is in the base -- including a pc that really is in
   // the patch. The two queries are about different images, not about each
   // other.
-  Shorebird_SetBaseSnapshots(nullptr, nullptr, nullptr, nullptr);
+  group->source()->flags.base_snapshot_instructions = nullptr;
   EXPECT(!InBaseSnapshot(group, patch_pc));
 
   // Point the base at a different image and the answers separate.
-  Shorebird_SetBaseSnapshots(base.base(), base.base(), base.base(),
-                             base.base());
+  group->source()->flags.base_snapshot_instructions = base.base();
   EXPECT(InBaseSnapshot(group, base.start()));
   EXPECT(!InBaseSnapshot(group, base.end()));
   // ... and neither query answers for the other's image.
@@ -744,7 +851,7 @@ ISOLATE_UNIT_TEST_CASE(Shorebird_PcQueriesAnswerForTheRightImage) {
   EXPECT(!InBaseSnapshot(group, 0x1000));
   EXPECT(!InPatchSnapshot(group, 0x1000));
 
-  Shorebird_SetBaseSnapshots(nullptr, nullptr, nullptr, nullptr);
+  group->source()->flags.base_snapshot_instructions = nullptr;
   group->source()->snapshot_text = saved;
 }
 

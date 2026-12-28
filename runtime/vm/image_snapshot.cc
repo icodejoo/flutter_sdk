@@ -135,7 +135,8 @@ intptr_t Image::build_id_length() const {
 
 bool Image::compiled_to_shared_object() const {
 #if defined(DART_PRECOMPILED_RUNTIME)
-  ASSERT(extra_info_ != nullptr);
+  // 裸指令镜像没有 InstructionsSection，只能按符号相对偏移报告。
+  if (extra_info_ == nullptr) return false;
   // Since assembly snapshots can't set up this field correctly, it is used
   // to detect direct-to-shared-object snapshots.
   return extra_info_->instructions_relocated_address_ != kNoRelocatedAddress;

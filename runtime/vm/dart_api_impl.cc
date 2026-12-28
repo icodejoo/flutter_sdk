@@ -22,9 +22,6 @@
 #include "vm/compiler/jit/compiler.h"
 #include "vm/dart.h"
 #include "vm/dart_api_impl.h"
-#if defined(DART_INCLUDE_SIMULATOR)
-#include "vm/simulator.h"
-#endif
 #include "vm/dart_api_message.h"
 #include "vm/dart_api_state.h"
 #include "vm/dart_entry.h"
@@ -60,8 +57,8 @@
 #include "vm/service.h"
 #include "vm/service_event.h"
 #include "vm/service_isolate.h"
-#include "vm/shorebird/shorebird.h"
 #include "vm/stack_frame.h"
+#include "vm/stub_code.h"
 #include "vm/symbols.h"
 #include "vm/tags.h"
 #include "vm/version.h"
@@ -758,6 +755,64 @@ DART_EXPORT bool Dart_ErrorHasException(Dart_Handle handle) {
   return obj.IsUnhandledException();
 }
 
+// 返回异常实例或未处理异常所含实例的类 ID，空值和非实例返回零。
+DART_EXPORT int32_t Dart_GetExceptionClassId(Dart_Handle exception) {
+  if (exception == nullptr) return 0;
+  DARTSCOPE(Thread::Current());
+  auto& obj = Object::Handle(Z, Api::UnwrapHandle(exception));
+  if (obj.IsUnhandledException()) {
+    obj = UnhandledException::Cast(obj).exception();
+  }
+  return obj.IsNull() || !obj.IsInstance() ? 0 : obj.GetClassId();
+}
+
+// 从栈或未处理异常提取至多 max_frames 个镜像和偏移，返回实际写入数。
+DART_EXPORT intptr_t Dart_GetStackTracePcOffsets(Dart_Handle stack_trace,
+                                                 uint64_t* out_offsets,
+                                                 uint8_t* out_images,
+                                                 intptr_t max_frames) {
+  if (stack_trace == nullptr || out_offsets == nullptr ||
+      out_images == nullptr || max_frames <= 0) {
+    return 0;
+  }
+  DARTSCOPE(Thread::Current());
+  auto& obj = Object::Handle(Z, Api::UnwrapHandle(stack_trace));
+  if (obj.IsUnhandledException()) {
+    obj = UnhandledException::Cast(obj).stacktrace();
+  }
+  if (!obj.IsStackTrace()) return 0;
+  auto& trace = StackTrace::Handle(Z, StackTrace::Cast(obj).ptr());
+  auto& frame = Object::Handle(Z);
+  intptr_t count = 0;
+  intptr_t skip = 0;
+  while (!trace.IsNull() && count < max_frames) {
+    const intptr_t length = trace.Length();
+    for (intptr_t i = skip; i < length && count < max_frames; ++i) {
+      frame = trace.CodeAtFrame(i);
+      if (frame.IsNull() ||
+          frame.ptr() == StubCode::AsynchronousGapMarker().ptr()) {
+        continue;
+      }
+      out_offsets[count] = 0;
+      out_images[count] = Dart_StackFrameImage_None;
+#if defined(DART_PRECOMPILED_RUNTIME)
+      if (frame.IsCode()) {
+        const uword pc =
+            Code::Cast(frame).PayloadStart() + trace.PcOffsetAtFrame(i) - 1;
+        out_images[count] = SnapshotFrameOffset(
+            T->isolate_group(), pc, &out_offsets[count]);
+      }
+#endif
+      ++count;
+    }
+    skip = trace.skip_sync_start_in_parent_stack()
+               ? StackTrace::kSyncAsyncCroppedFrames
+               : 0;
+    trace = trace.async_link();
+  }
+  return count;
+}
+
 DART_EXPORT Dart_Handle Dart_ErrorGetException(Dart_Handle handle) {
   DARTSCOPE(Thread::Current());
   const Object& obj = Object::Handle(Z, Api::UnwrapHandle(handle));
@@ -1285,10 +1340,12 @@ Isolate* CreateWithinExistingIsolateGroup(IsolateGroup* group,
   return isolate;
 }
 
+// 初始化建组参数，默认不使用基线快照或链接头。
 DART_EXPORT void Dart_IsolateFlagsInitialize(Dart_IsolateFlags* flags) {
   Isolate::FlagsInitialize(flags);
 }
 
+// 用快照和 flags 创建组，借用基线映射并复制链接头，失败返回空指针。
 DART_EXPORT Dart_Isolate
 Dart_CreateIsolateGroup(const char* script_uri,
                         const char* name,
@@ -1310,6 +1367,14 @@ Dart_CreateIsolateGroup(const char* script_uri,
   std::unique_ptr<IsolateGroupSource> source(
       new IsolateGroupSource(script_uri, non_null_name, snapshot_data,
                              snapshot_instructions, nullptr, -1, *flags));
+  if (flags->link_header_size < 0 ||
+      (flags->link_header_size > 0 &&
+       (!source->link_oracle ||
+        source->flags.link_header_size != flags->link_header_size))) {
+    if (error != nullptr)
+      *error = Utils::StrDup("Invalid Shorebird link header");
+    return nullptr;
+  }
   auto group = new IsolateGroup(std::move(source), isolate_group_data, *flags);
   group->CreateHeap(flags->is_service_isolate || flags->is_kernel_isolate);
   IsolateGroup::RegisterIsolateGroup(group);
@@ -6635,6 +6700,7 @@ DART_EXPORT Dart_Handle Dart_Precompile() {
   CHECK_CALLBACK_STATE(T);
   CompilerState state(Thread::Current(), /*is_aot=*/true,
                       /*is_optimizing=*/true);
+  T->isolate_group()->source()->precompile_started = true;
   CHECK_ERROR_HANDLE(Precompiler::CompileAll());
   return Api::Success();
 #endif
@@ -7134,6 +7200,25 @@ Dart_CreateAppJITSnapshotAsBlobs(uint8_t** isolate_snapshot_data_buffer,
 #endif
 }
 
+// 预编译前从指定字节数的 JSON 加载名称对，成功返回有效句柄，失败返回错误。
+DART_EXPORT Dart_Handle Dart_LoadObfuscationMap(const uint8_t* buffer,
+                                                intptr_t buffer_length) {
+#if defined(DART_PRECOMPILER) && !defined(TARGET_ARCH_IA32)
+  DARTSCOPE(Thread::Current());
+  CHECK_CALLBACK_STATE(T);
+  if (T->isolate_group()->source()->precompile_started) {
+    return Api::NewError("Load the obfuscation map before Dart_Precompile.");
+  }
+  if (!Obfuscator::LoadMap(T, buffer, buffer_length)) {
+    return Api::NewError(
+        "Expected a JSON array of original and renamed pairs.");
+  }
+  return Api::Success();
+#else
+  return Api::NewError("Obfuscation is only supported for AOT compiler.");
+#endif
+}
+
 DART_EXPORT Dart_Handle Dart_GetObfuscationMap(uint8_t** buffer,
                                                intptr_t* buffer_length) {
 #if defined(DART_PRECOMPILED_RUNTIME)
@@ -7261,78 +7346,23 @@ void ThrowCantRunWithoutIsolateError() {
   Exceptions::ThrowArgumentError(error);
 }
 
-// flutter_hot_patcher B4: Load vmcode and configure Simulator link table.
-// Uses stdio for file I/O (dart::bin not available in dart_api_impl.cc).
-DART_EXPORT bool Dart_ShorebirdLoadVmcode(const char* vmcode_path) {
-// SetPendingVmcodeFile only exists on the arm64 Simulator. The guard is
-// SIMULATOR_AVAILABLE rather than DART_INCLUDE_SIMULATOR: the production configuration
-// compiles the Simulator in while keeping code generation native (C3a), and
-// this entry point has to work there -- it is how the engine populates the link
-// table. TARGET_ARCH_ARM64 is still required because e.g. a target-x64 build on
-// an arm64 host also sets DART_INCLUDE_SIMULATOR, and that Simulator has no such
-// member.
-#if defined(SIMULATOR_AVAILABLE) && defined(TARGET_ARCH_ARM64)
-  if (vmcode_path == nullptr) return false;
-
-  FILE* f = fopen(vmcode_path, "rb");
-  if (f == nullptr) return false;
-
-  // The entry count sizes the read; parsing and installing is
-  // Shorebird_ReadLinkHeader's job. This used to do all of it inline, with its
-  // own 65536-entry bound that disagreed with LinkOracle's -- a file between the
-  // two limits was rejected here and accepted there. One reader, one bound.
-  uint32_t n_entries = 0;
-  if (fread(&n_entries, 4, 1, f) != 1) { fclose(f); return false; }
-  // Only an overflow guard; LinkOracle applies the real limit.
-  if (static_cast<size_t>(n_entries) > (SIZE_MAX - 4) / 8) { fclose(f); return false; }
-
-  const size_t table_size = 4 + static_cast<size_t>(n_entries) * 8;
-  // ReadHeaderSize page-aligns the table and then requires that the ELF start
-  // offset falls strictly inside the buffer (header_size < size). Read enough
-  // to satisfy that: the padded header plus four bytes of what follows it.
-  // kSnapshotAlignment must match the constant in shorebird.cc.
-  static constexpr size_t kSnapshotAlignment = 16384;
-  const size_t pages = (table_size + kSnapshotAlignment - 1) / kSnapshotAlignment;
-  const size_t read_size = (pages == 0 ? 1 : pages) * kSnapshotAlignment + 4;
-  std::unique_ptr<uint8_t[]> header(new uint8_t[read_size]);
-  rewind(f);
-  const size_t bytes_read = fread(header.get(), 1, read_size, f);
-  fclose(f);
-  // Need at least the declared table; the rest is padding + ELF bytes.
-  if (bytes_read < table_size) return false;
-
-  if (Shorebird_ReadLinkHeader(header.get(), bytes_read) == 0) return false;
-
-  // Store the vmcode path; the Simulator will read and apply it lazily
-  // when the first isolate creates its Simulator via Simulator::Current().
-  Simulator::SetPendingVmcodeFile(vmcode_path);
-
-  // A well-formed header that pairs nothing is a patch in which every function
-  // changed -- loadable, but there is nothing to link.
-  return LinkOracle::shared()->HasPatch();
-#else
-  return false;
-#endif
-}
-
 }  // namespace dart
 
-DART_EXPORT size_t Dart_SnapshotDataSize(const uint8_t* snapshot) {
-  const dart::Snapshot* s = dart::Snapshot::SetupFromBuffer(snapshot);
+// 返回数据快照及附加块的字节数，无效快照返回零。
+DART_EXPORT int64_t Dart_SnapshotDataSize(const uint8_t* snapshot_data) {
+  if (snapshot_data == nullptr) return 0;
+  const dart::Snapshot* s = dart::Snapshot::SetupFromBuffer(snapshot_data);
   if (s == nullptr || !s->check_magic()) return 0;
-  // Shorebird's engine hands this size to the updater as a base region, and
-  // the patch was diffed against --dump_blobs, which counts the extra block
-  // that follows the snapshot. Its byte count (from the snapshot end) is a LE
-  // uint32 at the next 64-byte boundary; zero when there are no extras.
-  const size_t length = static_cast<size_t>(s->length());
-  const size_t aligned = (length + 63) & ~static_cast<size_t>(63);
-  uint32_t extra = 0;
-  memmove(&extra, snapshot + aligned, sizeof(extra));
-  return length + extra;
+  const auto* image = s->DataImage();
+  const int64_t extra =
+      image == nullptr ? 0 : *reinterpret_cast<const dart::uword*>(image);
+  return s->large_length() + extra;
 }
 
-DART_EXPORT size_t Dart_SnapshotInstrSize(const uint8_t* snapshot) {
-  // The instructions image starts with an Image header whose first word is the
-  // total image size. This mirrors dart::Image::FieldValue(ImageSize).
-  return static_cast<size_t>(*reinterpret_cast<const uintptr_t*>(snapshot));
+// 返回指令镜像头记录的总字节数，空指针返回零。
+DART_EXPORT int64_t
+Dart_SnapshotInstrSize(const uint8_t* snapshot_instructions) {
+  if (snapshot_instructions == nullptr) return 0;
+  return *reinterpret_cast<const dart::uword*>(
+      dart::Auth(snapshot_instructions));
 }

@@ -23,10 +23,6 @@
 
 #include <inttypes.h>
 #include <stdbool.h>
-/* Shorebird: needed for size_t in Shorebird_ReadLinkHeader below. <inttypes.h>
- * does not provide it, so the C targets that include this header (e.g.
- * dart_api_dl.c, built as C17) fail without this. */
-#include <stddef.h>
 
 #if defined(__Fuchsia__)
 #include <zircon/types.h>
@@ -582,7 +578,7 @@ DART_EXPORT const char* Dart_VersionString(void);
  * for each part.
  */
 
-#define DART_FLAGS_CURRENT_VERSION (0x0000000f)
+#define DART_FLAGS_CURRENT_VERSION (0x00000010)
 
 typedef struct {
   int32_t version;
@@ -601,6 +597,10 @@ typedef struct {
   bool coverage;
   bool dwarf_stack_traces;
   bool code_comments;
+  const uint8_t* base_snapshot_data;
+  const uint8_t* base_snapshot_instructions;
+  const uint8_t* link_header;
+  intptr_t link_header_size;
 } Dart_IsolateFlags;
 
 /**
@@ -4306,6 +4306,25 @@ DART_EXPORT DART_API_WARN_UNUSED_RESULT Dart_Handle
 Dart_GetObfuscationMap(uint8_t** buffer, intptr_t* buffer_length);
 
 /**
+ * Load a previously saved obfuscation map.
+ *
+ * This allows consistent obfuscation across separate compilations by reusing
+ * the same original-to-obfuscated name mappings. This is useful for patch
+ * builds that need to produce compatible obfuscated code.
+ *
+ * Must be called after isolate creation but before Dart_Precompile().
+ * The buffer should contain JSON in the same format as produced by
+ * Dart_GetObfuscationMap(): ["original1", "obfuscated1", "original2", ...].
+ *
+ * \param buffer The JSON buffer containing the obfuscation map.
+ * \param buffer_length The length of the buffer in bytes.
+ *
+ * \return A valid handle if successful, an error handle otherwise.
+ */
+DART_EXPORT DART_API_WARN_UNUSED_RESULT Dart_Handle
+Dart_LoadObfuscationMap(const uint8_t* buffer, intptr_t buffer_length);
+
+/**
  *  Returns whether the VM only supports running from precompiled snapshots and
  *  not from any other kind of snapshot or from source (that is, the VM was
  *  compiled with DART_PRECOMPILED_RUNTIME).
@@ -4353,54 +4372,123 @@ DART_EXPORT void Dart_SetDwarfStackTraceFootnoteCallback(
     Dart_DwarfStackTraceFootnoteCallback callback);
 
 /**
- * flutter_hot_patcher B4: Load a Shorebird-format vmcode patch.
- * 
- * Parses the .vmcode header (link table) and configures the Dart VM's
- * Simulator with SimulatorToCPU entries for each linked function.
- * Must be called BEFORE Dart_CreateIsolateGroup.
- *
- * Returns true on success, false on failure.
+ * Which image a frame's PC offset from Dart_GetStackTracePcOffsets is
+ * relative to.
  */
-DART_EXPORT bool Dart_ShorebirdLoadVmcode(const char* vmcode_path);
+typedef enum {
+  /**
+   * The frame's code is in no image this API reports offsets for (a VM
+   * stub, a deferred loading unit, or any frame in a JIT build). Its offset
+   * is 0. The frame still takes its slot, so frames keep their positions
+   * relative to the non-symbolic stack trace.
+   */
+  Dart_StackFrameImage_None = 0,
+  /**
+   * The isolate's own snapshot (IsolateGroupSource snapshot_text): the
+   * patch when the app runs a patch, the release otherwise.
+   */
+  Dart_StackFrameImage_Isolate = 1,
+  /**
+   * The base (release) snapshot a linked patch runs against
+   * (Dart_IsolateFlags base_snapshot_instructions): code the patch shares
+   * with the release.
+   */
+  Dart_StackFrameImage_Base = 2,
+} Dart_StackFrameImage;
 
 /**
- * Shorebird: hand the VM the base snapshot the running patch was linked
- * against.
+ * Extracts up to |max_frames| frames from a Dart StackTrace object (or an
+ * UnhandledException error handle), regardless of whether DWARF stack traces
+ * are enabled. For each frame it writes the image the frame's code is in to
+ * |out_images| (a Dart_StackFrameImage) and its offset within that image to
+ * |out_offsets|.
  *
- * Called once per process, before any patch is loaded. The four mappings are
- * the ones the embedder already holds for the unpatched app; the VM keeps the
- * pointers, not copies, so they have to outlive the isolate group.
+ * Frames are those of the non-symbolic stack trace, in the same order: one
+ * per code frame, following async links, with asynchronous suspension
+ * markers and stack-overflow gaps left out. A frame whose code is in no
+ * reported image is still written, as Dart_StackFrameImage_None with offset
+ * 0, so no frame drops out and shifts the ones after it.
  *
- * Their engine calls this from SetBaseSnapshot in
- * shell/common/shorebird/shorebird.cc, in that argument order.
+ * Each offset is the relocated virtual address within its image (matching
+ * `virt` in non-symbolic stack traces) when the image was compiled directly
+ * to a shared object, or the byte offset from the instructions symbol
+ * (`_kDartSnapshotText`) otherwise (such as assembly or blob snapshots).
+ * Offsets are only produced in AOT builds; in JIT builds every frame is
+ * Dart_StackFrameImage_None.
+ *
+ * Requires there to be a current isolate.
+ *
+ * \param stack_trace A handle to a StackTrace object or an UnhandledException
+ *   error handle.
+ * \param out_offsets Caller-allocated buffer of |max_frames| entries
+ *   receiving PC offsets.
+ * \param out_images Caller-allocated buffer of |max_frames| entries receiving
+ *   each frame's Dart_StackFrameImage.
+ * \param max_frames Maximum number of frames to write.
+ * \return The number of frames written, or 0 if |stack_trace| is null or not
+ *   a StackTrace, either buffer is null, or |max_frames| <= 0.
  */
-DART_EXPORT void Shorebird_SetBaseSnapshots(
-    const uint8_t* isolate_snapshot_data,
-    const uint8_t* isolate_snapshot_instructions,
-    const uint8_t* vm_snapshot_data,
-    const uint8_t* vm_snapshot_instructions);
+DART_EXPORT intptr_t Dart_GetStackTracePcOffsets(Dart_Handle stack_trace,
+                                                 uint64_t* out_offsets,
+                                                 uint8_t* out_images,
+                                                 intptr_t max_frames);
 
 /**
- * Shorebird: whether a patch is linked against a base, so that entry points
- * have to be resolved through the link table rather than taken at face value.
+ * Returns the VM class id of a Dart exception instance (or the exception
+ * carried by an UnhandledException error handle).
  *
- * True only once both halves are present -- a link header has been read and the
- * base snapshots have been set.
+ * Requires there to be a current isolate.
+ *
+ * \param exception A handle to an exception instance or an UnhandledException
+ *   error handle.
+ * \return The positive VM class id, or 0 if |exception| is null or not an
+ *   instance.
  */
-DART_EXPORT bool Shorebird_UsingLinking(void);
+DART_EXPORT int32_t Dart_GetExceptionClassId(Dart_Handle exception);
 
 /**
- * Shorebird: read a `.vmcode` file's link header and install it.
+ * Callback invoked when any non-system isolate encounters an unhandled
+ * exception, whether or not an error listener (`Isolate.addErrorListener`) is
+ * attached.
  *
- * A `.vmcode` is a Shorebird link header followed by an ordinary ELF. Returns
- * the offset the ELF begins at, which is what the caller passes to
- * Dart_LoadELF; zero when the buffer carries no usable header, which loads the
- * file as a plain ELF.
+ * |has_error_listener| is true when at least one error listener was notified
+ * (for example, a root isolate where an error-reporting SDK attached an error
+ * listener, or a worker isolate spawned by `Isolate.run()` or `compute()`).
+ * Embedders can combine |has_error_listener| with Dart_CurrentIsolateData() to
+ * capture root-isolate errors even when error listeners are attached while
+ * skipping worker isolates whose errors are forwarded to their parent isolate.
  *
- * Their engine calls this from PatchCacheEntry::Create in
- * runtime/shorebird/patch_cache.cc and uses the result exactly that way.
+ * When |has_error_listener| is false on the errors-fatal path,
+ * Dart_HandleMessage still returns the same sticky error handle to the embedder
+ * after this callback returns. When |has_error_listener| is true, the VM clears
+ * the sticky error before returning from Dart_HandleMessage. Embedders that also
+ * report errors returned from Dart_HandleMessage must deduplicate against this
+ * callback.
+ *
+ * Invoked on the isolate's thread with the isolate entered and an active API
+ * scope. |error| is a Dart_Handle for the unhandled error (typically an
+ * UnhandledException error handle suitable for Dart_GetStackTracePcOffsets,
+ * Dart_GetExceptionClassId, Dart_ErrorGetException, Dart_ErrorGetStackTrace,
+ * and Dart_GetError).
+ *
+ * \param error A handle to the unhandled error.
+ * \param has_error_listener Whether at least one isolate error listener was
+ *   notified for this error.
  */
-DART_EXPORT int Shorebird_ReadLinkHeader(const uint8_t* buffer, size_t size);
+typedef void (*Dart_UnhandledExceptionCallback)(Dart_Handle error,
+                                                bool has_error_listener);
 
+/**
+ * Configures the callback invoked on unhandled isolate exceptions in
+ * non-system isolates. Pass nullptr to clear the callback.
+ */
+DART_EXPORT void Dart_SetUnhandledExceptionCallback(
+    Dart_UnhandledExceptionCallback callback);
+
+// Returns the offset in a patch file where the patch elf snapshot starts, or
+// 0 if the buffer holds no linker header. Reads nothing else and installs
+// nothing, so it is safe to call for any snapshot at any time.
+DART_EXPORT int Shorebird_LinkHeaderOffset(const uint8_t* buffer,
+                                           intptr_t buffer_size);
 
 #endif /* INCLUDE_DART_API_H_ */ /* NOLINT */

@@ -26,9 +26,6 @@
 #include "bin/isolate_data.h"
 #include "bin/loader.h"
 #include "bin/main_options.h"
-#if defined(DART_INCLUDE_SIMULATOR)
-#include "vm/simulator.h"
-#endif
 #include "bin/platform.h"
 #include "bin/process.h"
 #include "bin/snapshot_utils.h"
@@ -758,10 +755,58 @@ static Dart_Isolate CreateIsolateGroupAndSetupHelper(
 #if defined(DART_PRECOMPILED_RUNTIME)
   const uint8_t* snapshot_data = nullptr;
   const uint8_t* snapshot_text = nullptr;
+  // 头映射只需保留到建组完成，补丁 ELF 交给 IsolateGroupData 管理。
+  std::unique_ptr<MappedMemory> patch_file;
+  Dart_IsolateFlags group_flags = *flags;
+  flags = &group_flags;
   if (is_main_isolate) {
     snapshot_data = app_snapshot_data;
     snapshot_text = app_snapshot_text;
+    const char* patch_path = Options::shorebird_vmcode_path();
+    if (patch_path != nullptr) {
+      File* file = File::Open(nullptr, patch_path, File::kRead);
+      if (file != nullptr) {
+        const int64_t length = file->Length();
+        if (length > 0 && length <= kIntptrMax) {
+          patch_file.reset(file->Map(File::kReadOnly, 0, length));
+        }
+        file->Release();
+      }
+      if (!patch_file) {
+        *error = Utils::SCreate("Cannot map patch: %s", patch_path);
+        return nullptr;
+      }
+      const auto* bytes = static_cast<const uint8_t*>(patch_file->address());
+      const int offset = Shorebird_LinkHeaderOffset(bytes, patch_file->size());
+      if (offset < 0 || offset >= patch_file->size()) {
+        *error = Utils::SCreate("Invalid link header: %s", patch_path);
+        return nullptr;
+      }
+      app_snapshot = Snapshot::TryReadAppSnapshot(
+          patch_path, /*force_load_from_memory=*/false, /*decode_uri=*/false,
+          offset);
+      if (!app_snapshot || !app_snapshot->IsAOT()) {
+        delete app_snapshot;
+        *error = Utils::SCreate("Invalid patch snapshot: %s", patch_path);
+        return nullptr;
+      }
+      if (offset > 0) {
+        flags->base_snapshot_data = app_snapshot_data;
+        flags->base_snapshot_instructions = app_snapshot_text;
+        flags->link_header = bytes;
+        flags->link_header_size = offset;
+      }
+      app_snapshot->SetBuffers(&snapshot_data, &snapshot_text);
+    } else if (getenv("FHP_SETBASE") != nullptr) {
+      flags->base_snapshot_data = app_snapshot_data;
+      flags->base_snapshot_instructions = app_snapshot_text;
+    }
   } else {
+    // spawnUri 加载独立快照，不能套用父组补丁的指令索引。
+    flags->base_snapshot_data = nullptr;
+    flags->base_snapshot_instructions = nullptr;
+    flags->link_header = nullptr;
+    flags->link_header_size = 0;
     // AOT: All isolates need to be run from AOT compiled snapshots.
     const bool kForceLoadFromMemory = false;
     app_snapshot =
@@ -1157,51 +1202,6 @@ void RunMainIsolate(const char* script_name,
 
   Dart_EnterScope();
 
-#if defined(DART_INCLUDE_SIMULATOR)
-  // flutter_hot_patcher A7: if --shorebird-vmcode was provided,
-  // parse the link table and configure the Simulator for Sim↔CPU transitions.
-  if (Options::shorebird_vmcode_path() != nullptr) {
-    const char* vmcode_path = Options::shorebird_vmcode_path();
-    File* vmcode_file = File::Open(nullptr, vmcode_path, File::kRead);
-    if (vmcode_file == nullptr) {
-      Syslog::PrintErr("[A7] Cannot open vmcode: %s\n", vmcode_path);
-    } else {
-      // Read link table header
-      uint32_t n_entries = 0;
-      vmcode_file->ReadFully(&n_entries, 4);
-      // Get base instructions base address (the currently loaded snapshot)
-      const uword base_instr_base =
-          reinterpret_cast<uword>(app_snapshot_text);
-      // Get patch instructions base: it's in the ELF that follows the header
-      // For now, patch ELF is same-offset layout as base ELF, so we use
-      // the same base address after loading the patch.
-      // The sim_offset values are relative to _kDartIsolateSnapshotInstructions
-      // in the patch ELF, and cpu_offset values are relative to the base ELF.
-      //
-      // Configure Simulator link table
-      Simulator* sim = Simulator::Current();
-      if (sim != nullptr) {
-        // Pass absolute cpu addresses; set base=0 to avoid double-adding in BLR handler.
-        sim->SetBaseInstructionsBase(0);
-        for (uint32_t i = 0; i < n_entries; i++) {
-          uint32_t sim_off = 0, cpu_off = 0;
-          vmcode_file->ReadFully(&sim_off, 4);
-          vmcode_file->ReadFully(&cpu_off, 4);
-          // sim address = base_instr_base + sim_off (patch offset)
-          // cpu address = base_instr_base + cpu_off (base offset)
-          sim->SetLinkedFunction(base_instr_base + sim_off,
-                                 base_instr_base + cpu_off);
-        }
-        Syslog::PrintErr("[A7] Configured %u link table entries from %s\n",
-                         n_entries, vmcode_path);
-        // Set 50M instruction threshold to skip VM startup phase.
-        sim->SetSimToCpuStartupThreshold(50000000ULL);
-      }
-      vmcode_file->Release();
-    }
-  }
-#endif  // DART_INCLUDE_SIMULATOR
-
   // Kernel snapshots should have been handled before reaching this point.
   ASSERT(Options::gen_snapshot_kind() != kKernel);
   // Lookup the library of the root script.
@@ -1447,18 +1447,6 @@ void main(int argc, char** argv) {
       }
       vm_run_app_snapshot = true;
       app_snapshot->SetBuffers(&app_snapshot_data, &app_snapshot_text);
-      // flutter_hot_patcher: host repro harness for the Shorebird base-snapshot
-      // path. The engine registers the base snapshots from ConfigureShorebird
-      // before the isolate exists; nothing on the host ever did, so everything
-      // gated on BaseSnapshotsAreSet() -- ReadBaseInstructionsTable() above all
-      // -- had zero coverage outside a device. Setting FHP_SETBASE registers the
-      // app's own snapshot as its base, which is exactly the unpatched case the
-      // engine hits on every boot once a shorebird.yaml is present.
-      // 3.14 has one snapshot. Use that pair for both legacy slots.
-      if (getenv("FHP_SETBASE") != nullptr) {
-        Shorebird_SetBaseSnapshots(app_snapshot_data, app_snapshot_text,
-                                   app_snapshot_data, app_snapshot_text);
-      }
     } else if (app_snapshot == nullptr && Dart_IsPrecompiledRuntime()) {
       Syslog::PrintErr(
           "%s is not an AOT snapshot,"

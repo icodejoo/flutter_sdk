@@ -463,11 +463,20 @@ typedef Dart_Handle (*Dart_CreateAppJITSnapshotAsBlobsType)(uint8_t**,
                                                             uint8_t**,
                                                             intptr_t*);
 typedef Dart_Handle (*Dart_GetObfuscationMapType)(uint8_t**, intptr_t*);
+typedef Dart_Handle (*Dart_LoadObfuscationMapType)(const uint8_t*, intptr_t);
 typedef bool (*Dart_IsPrecompiledRuntimeType)();
 typedef void (*Dart_DumpNativeStackTraceType)(void*);
 typedef void (*Dart_PrepareToAbortType)();
 typedef void (*Dart_SetDwarfStackTraceFootnoteCallbackType)(
     Dart_DwarfStackTraceFootnoteCallback);
+typedef intptr_t (*Dart_GetStackTracePcOffsetsType)(Dart_Handle,
+                                                    uint64_t*,
+                                                    uint8_t*,
+                                                    intptr_t);
+typedef int32_t (*Dart_GetExceptionClassIdType)(Dart_Handle);
+typedef void (*Dart_SetUnhandledExceptionCallbackType)(
+    Dart_UnhandledExceptionCallback);
+typedef int (*Shorebird_LinkHeaderOffsetType)(const uint8_t*, intptr_t);
 typedef bool (*Dart_PostCObjectType)(Dart_Port, Dart_CObject*);
 typedef bool (*Dart_PostIntegerType)(Dart_Port, int64_t);
 typedef Dart_Port (*Dart_NewNativePortType)(const char*,
@@ -480,6 +489,8 @@ typedef bool (*Dart_CloseNativePortType)(Dart_Port);
 typedef Dart_Handle (*Dart_CompileAllType)();
 typedef Dart_Handle (*Dart_FinalizeAllClassesType)();
 typedef void* (*Dart_ExecuteInternalCommandType)(const char*, void*);
+typedef int64_t (*Dart_SnapshotDataSizeType)(const uint8_t*);
+typedef int64_t (*Dart_SnapshotInstrSizeType)(const uint8_t*);
 
 static Dart_IsErrorType Dart_IsErrorFn = NULL;
 static Dart_IsApiErrorType Dart_IsApiErrorFn = NULL;
@@ -773,11 +784,17 @@ static Dart_SortClassesType Dart_SortClassesFn = NULL;
 static Dart_CreateAppJITSnapshotAsBlobsType Dart_CreateAppJITSnapshotAsBlobsFn =
     NULL;
 static Dart_GetObfuscationMapType Dart_GetObfuscationMapFn = NULL;
+static Dart_LoadObfuscationMapType Dart_LoadObfuscationMapFn = NULL;
 static Dart_IsPrecompiledRuntimeType Dart_IsPrecompiledRuntimeFn = NULL;
 static Dart_DumpNativeStackTraceType Dart_DumpNativeStackTraceFn = NULL;
 static Dart_PrepareToAbortType Dart_PrepareToAbortFn = NULL;
 static Dart_SetDwarfStackTraceFootnoteCallbackType
     Dart_SetDwarfStackTraceFootnoteCallbackFn = NULL;
+static Dart_GetStackTracePcOffsetsType Dart_GetStackTracePcOffsetsFn = NULL;
+static Dart_GetExceptionClassIdType Dart_GetExceptionClassIdFn = NULL;
+static Dart_SetUnhandledExceptionCallbackType
+    Dart_SetUnhandledExceptionCallbackFn = NULL;
+static Shorebird_LinkHeaderOffsetType Shorebird_LinkHeaderOffsetFn = NULL;
 static Dart_PostCObjectType Dart_PostCObjectFn = NULL;
 static Dart_PostIntegerType Dart_PostIntegerFn = NULL;
 static Dart_NewNativePortType Dart_NewNativePortFn = NULL;
@@ -786,6 +803,8 @@ static Dart_CloseNativePortType Dart_CloseNativePortFn = NULL;
 static Dart_CompileAllType Dart_CompileAllFn = NULL;
 static Dart_FinalizeAllClassesType Dart_FinalizeAllClassesFn = NULL;
 static Dart_ExecuteInternalCommandType Dart_ExecuteInternalCommandFn = NULL;
+static Dart_SnapshotDataSizeType Dart_SnapshotDataSizeFn = NULL;
+static Dart_SnapshotInstrSizeType Dart_SnapshotInstrSizeFn = NULL;
 
 BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved) {
   if (fdwReason == DLL_PROCESS_ATTACH) {
@@ -1371,6 +1390,8 @@ BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved) {
             process, "Dart_CreateAppJITSnapshotAsBlobs");
     Dart_GetObfuscationMapFn = (Dart_GetObfuscationMapType)GetProcAddress(
         process, "Dart_GetObfuscationMap");
+    Dart_LoadObfuscationMapFn = (Dart_LoadObfuscationMapType)GetProcAddress(
+        process, "Dart_LoadObfuscationMap");
     Dart_IsPrecompiledRuntimeFn = (Dart_IsPrecompiledRuntimeType)GetProcAddress(
         process, "Dart_IsPrecompiledRuntime");
     Dart_DumpNativeStackTraceFn = (Dart_DumpNativeStackTraceType)GetProcAddress(
@@ -1380,6 +1401,17 @@ BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved) {
     Dart_SetDwarfStackTraceFootnoteCallbackFn =
         (Dart_SetDwarfStackTraceFootnoteCallbackType)GetProcAddress(
             process, "Dart_SetDwarfStackTraceFootnoteCallback");
+    Dart_GetStackTracePcOffsetsFn =
+        (Dart_GetStackTracePcOffsetsType)GetProcAddress(
+            process, "Dart_GetStackTracePcOffsets");
+    Dart_GetExceptionClassIdFn = (Dart_GetExceptionClassIdType)GetProcAddress(
+        process, "Dart_GetExceptionClassId");
+    Dart_SetUnhandledExceptionCallbackFn =
+        (Dart_SetUnhandledExceptionCallbackType)GetProcAddress(
+            process, "Dart_SetUnhandledExceptionCallback");
+    Shorebird_LinkHeaderOffsetFn =
+        (Shorebird_LinkHeaderOffsetType)GetProcAddress(
+            process, "Shorebird_LinkHeaderOffset");
     Dart_PostCObjectFn =
         (Dart_PostCObjectType)GetProcAddress(process, "Dart_PostCObject");
     Dart_PostIntegerFn =
@@ -1398,6 +1430,10 @@ BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved) {
     Dart_ExecuteInternalCommandFn =
         (Dart_ExecuteInternalCommandType)GetProcAddress(
             process, "Dart_ExecuteInternalCommand");
+    Dart_SnapshotDataSizeFn = (Dart_SnapshotDataSizeType)GetProcAddress(
+        process, "Dart_SnapshotDataSize");
+    Dart_SnapshotInstrSizeFn = (Dart_SnapshotInstrSizeType)GetProcAddress(
+        process, "Dart_SnapshotInstrSize");
   }
 
   return TRUE;
@@ -2707,6 +2743,11 @@ Dart_Handle Dart_GetObfuscationMap(uint8_t** buffer, intptr_t* buffer_length) {
   return Dart_GetObfuscationMapFn(buffer, buffer_length);
 }
 
+Dart_Handle Dart_LoadObfuscationMap(const uint8_t* buffer,
+                                    intptr_t buffer_length) {
+  return Dart_LoadObfuscationMapFn(buffer, buffer_length);
+}
+
 bool Dart_IsPrecompiledRuntime() {
   return Dart_IsPrecompiledRuntimeFn();
 }
@@ -2722,6 +2763,27 @@ void Dart_PrepareToAbort() {
 void Dart_SetDwarfStackTraceFootnoteCallback(
     Dart_DwarfStackTraceFootnoteCallback callback) {
   Dart_SetDwarfStackTraceFootnoteCallbackFn(callback);
+}
+
+intptr_t Dart_GetStackTracePcOffsets(Dart_Handle stack_trace,
+                                     uint64_t* out_offsets,
+                                     uint8_t* out_images,
+                                     intptr_t max_frames) {
+  return Dart_GetStackTracePcOffsetsFn(stack_trace, out_offsets, out_images,
+                                       max_frames);
+}
+
+int32_t Dart_GetExceptionClassId(Dart_Handle exception) {
+  return Dart_GetExceptionClassIdFn(exception);
+}
+
+void Dart_SetUnhandledExceptionCallback(
+    Dart_UnhandledExceptionCallback callback) {
+  Dart_SetUnhandledExceptionCallbackFn(callback);
+}
+
+int Shorebird_LinkHeaderOffset(const uint8_t* buffer, intptr_t buffer_size) {
+  return Shorebird_LinkHeaderOffsetFn(buffer, buffer_size);
 }
 
 bool Dart_PostCObject(Dart_Port port_id, Dart_CObject* message) {
@@ -2758,4 +2820,12 @@ Dart_Handle Dart_FinalizeAllClasses() {
 
 void* Dart_ExecuteInternalCommand(const char* command, void* arg) {
   return Dart_ExecuteInternalCommandFn(command, arg);
+}
+
+int64_t Dart_SnapshotDataSize(const uint8_t* snapshot_data) {
+  return Dart_SnapshotDataSizeFn(snapshot_data);
+}
+
+int64_t Dart_SnapshotInstrSize(const uint8_t* snapshot_instructions) {
+  return Dart_SnapshotInstrSizeFn(snapshot_instructions);
 }

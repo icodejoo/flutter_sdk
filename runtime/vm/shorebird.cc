@@ -13,22 +13,13 @@
 #include "vm/isolate.h"
 #include "vm/shorebird/wrapper.h"
 
+#include <algorithm>
 #include <cstring>
 #include <utility>
 
 namespace dart {
 
-// The `.vmcode` header, established byte by byte against their own linker
-// output in spikes/b_route_phase2_groundtruth/GROUND_TRUTH.md §1:
-//
-//   0x0000  uint32 LE  entry_count
-//   0x0004  8 * count  { uint32 LE patch_offset, uint32 LE base_offset }
-//           zero pad up to the snapshot alignment
-//   0x4000  the patch ELF
-//
-// There is no magic and no version field; that was checked, and the WrongMagic
-// / WrongVersion strings in the engine belong to the Dart snapshot header
-// inside the ELF, not to this container.
+// 3.12 的偏移表与 3.14 的 SBLT 共用相同的页对齐。
 static constexpr size_t kEntryCountSize = 4;
 static constexpr size_t kEntrySize = 8;
 
@@ -58,35 +49,106 @@ int32_t LinkOracle::int32_at(size_t offset) const {
   return int32_in(backing_.get(), offset);
 }
 
+// 读取至多五个字节的有符号或无符号 LEB128，拒绝截断和溢出。
+static bool ReadLinkValue(const uint8_t*& cursor,
+                          const uint8_t* end,
+                          bool is_signed,
+                          int64_t* result) {
+  int64_t value = 0;
+  for (int shift = 0; shift < 32 && cursor < end; shift += 7) {
+    const uint8_t byte = *cursor++;
+    value |= static_cast<int64_t>(byte & 0x7f) << shift;
+    if ((byte & 0x80) != 0) continue;
+    if (is_signed && (byte & 0x40) != 0) {
+      value -= int64_t{1} << (shift + 7);
+    }
+    *result = value;
+    return is_signed ? value >= INT32_MIN && value <= INT32_MAX
+                     : value <= UINT32_MAX;
+  }
+  return false;
+}
+
+bool LinkOracle::DecodeRuns(const uint8_t* buffer,
+                            size_t size,
+                            std::vector<Run>* runs) {
+  constexpr size_t kFixedSize = 12;
+  if (size < kFixedSize) return false;
+  const size_t length = int32_in(buffer, 4);
+  const int32_t count = int32_in(buffer, 8);
+  if (length < kFixedSize || length > size || count < 0 ||
+      count > kMaxEntries ||
+      static_cast<size_t>(count) > (length - kFixedSize) / 3) {
+    return false;
+  }
+  const uint8_t* patch = buffer + kFixedSize;
+  const uint8_t* end = buffer + length;
+  // 三列依次为 patch 间隔、base 间隔和段长减一。先定位列边界，
+  // 再同步解码，避免偏移查询为不可信的段数分配内存。
+  const uint8_t* cursor = patch;
+  int64_t value;
+  for (int32_t i = 0; i < count; ++i) {
+    if (!ReadLinkValue(cursor, end, false, &value)) return false;
+  }
+  const uint8_t* base = cursor;
+  for (int32_t i = 0; i < count; ++i) {
+    if (!ReadLinkValue(cursor, end, true, &value)) return false;
+  }
+  int64_t patch_end = 0;
+  int64_t base_end = 0;
+  for (int32_t i = 0; i < count; ++i) {
+    int64_t patch_gap, base_gap, last;
+    if (!ReadLinkValue(patch, end, false, &patch_gap) ||
+        !ReadLinkValue(base, end, true, &base_gap) ||
+        !ReadLinkValue(cursor, end, false, &last))
+      return false;
+    const int64_t patch_start = patch_end + patch_gap;
+    const int64_t base_start = base_end + base_gap;
+    patch_end = patch_start + last + 1;
+    base_end = base_start + last + 1;
+    if (base_start < 0 || patch_end > INT32_MAX || base_end > INT32_MAX) {
+      return false;
+    }
+    if (runs != nullptr) {
+      runs->push_back({static_cast<int32_t>(patch_start),
+                       static_cast<int32_t>(base_start),
+                       static_cast<int32_t>(last + 1)});
+    }
+  }
+  return cursor == end;
+}
+
 size_t LinkOracle::ReadHeaderSize(const uint8_t* buffer, size_t size) {
-  if (buffer == nullptr) return 0;
-  if (size < kEntryCountSize) return 0;
+  if (buffer == nullptr || size < kEntryCountSize) return 0;
+  const int32_t first = int32_in(buffer, 0);
+  size_t length;
+  if (first == kMagic) {
+    if (!DecodeRuns(buffer, size, nullptr)) return 0;
+    length = int32_in(buffer, 4);
+  } else {
+    if (first < 0 || first > kMaxEntries) return 0;
+    length = kEntryCountSize + static_cast<size_t>(first) * kEntrySize;
+  }
+  const size_t padded =
+      (length + kSnapshotAlignment - 1) & ~(kSnapshotAlignment - 1);
+  return padded <= size && padded <= INT32_MAX ? padded : 0;
+}
 
-  const int32_t count = int32_in(buffer, 0);
-  if (count < 0 || count > kMaxEntries) return 0;
-
-  const size_t table_size =
-      kEntryCountSize + static_cast<size_t>(count) * kEntrySize;
-  // The declared table has to fit in what we were actually handed.
-  if (table_size > size) return 0;
-
-  // Round up to where the writer actually put the ELF. Reading this back
-  // unpadded was a real bug, not a hypothetical: it pointed the loader at the
-  // zero pad instead of the ELF, and the only symptom was the engine reporting
-  // "patch N failed to launch" while it silently fell back to the base. At
-  // least one page even when the table is empty, matching the writer.
-  const size_t pages =
-      (table_size + kSnapshotAlignment - 1) / kSnapshotAlignment;
-  const size_t header_size = (pages == 0 ? 1 : pages) * kSnapshotAlignment;
-  // And the ELF has to start inside the buffer, not past its end.
-  if (header_size >= size) return 0;
-  return header_size;
+LinkOracle::RunTargetOffset LinkOracle::RunTargetFromPatchIndex(
+    intptr_t index) const {
+  auto it = std::upper_bound(
+      runs_.begin(), runs_.end(), index,
+      [](intptr_t key, const Run& run) { return key < run.patch; });
+  if (it != runs_.begin()) {
+    --it;
+    const intptr_t delta = index - it->patch;
+    if (delta < it->length) return {it->base + delta, RunTarget::cpu};
+  }
+  return {index, RunTarget::sim};
 }
 
 LinkOracle::LinkOracle(std::unique_ptr<uint8_t[]> backing, size_t header_size)
-    : backing_(std::move(backing)), header_size_(header_size) {
-  BuildCaches();
-}
+    : backing_(std::move(backing)), header_size_(header_size) {}
 
 std::unique_ptr<LinkOracle> LinkOracle::fromBuffer(const uint8_t* buffer,
                                                    size_t size) {
@@ -97,8 +159,16 @@ std::unique_ptr<LinkOracle> LinkOracle::fromBuffer(const uint8_t* buffer,
   // by the loader, so copying it here would double the patch's memory cost.
   std::unique_ptr<uint8_t[]> backing(new uint8_t[header_size]);
   memcpy(backing.get(), buffer, header_size);
-  return std::unique_ptr<LinkOracle>(
+  auto result = std::unique_ptr<LinkOracle>(
       new LinkOracle(std::move(backing), header_size));
+  if (result->uses_indices()) {
+    if (!DecodeRuns(result->header(), header_size, &result->runs_)) {
+      return nullptr;
+    }
+  } else {
+    result->BuildCaches();
+  }
+  return result;
 }
 
 intptr_t LinkOracle::entry_count() const {
@@ -107,6 +177,7 @@ intptr_t LinkOracle::entry_count() const {
   // up to the page the ELF starts on, (header_size_ - 4) / 8 answers 2047 for
   // every table that fits in one page.
   if (backing_ == nullptr || header_size_ < kEntryCountSize) return 0;
+  if (uses_indices()) return static_cast<intptr_t>(runs_.size());
   const int32_t count = int32_at(0);
   if (count < 0) return 0;
   return static_cast<intptr_t>(count);
@@ -148,64 +219,16 @@ LinkOracle::RunTargetOffset LinkOracle::RunTargetFromBaseOffset(
   return RunTargetOffset{base_offset, RunTarget::cpu};
 }
 
-// The singleton. Their `shared()` returns a bare pointer, so ownership stays
-// here for the life of the process.
-static std::unique_ptr<LinkOracle>* shared_oracle() {
-  static std::unique_ptr<LinkOracle> instance;
-  return &instance;
+uword BaseSnapshotInstructions(const IsolateGroup* group) {
+  const auto* base = group->source()->flags.base_snapshot_instructions;
+  return base == nullptr ? 0 : reinterpret_cast<uword>(Auth(base));
 }
 
-LinkOracle* LinkOracle::shared() {
-  return shared_oracle()->get();
-}
-
-void LinkOracle::Install(std::unique_ptr<LinkOracle> oracle) {
-  *shared_oracle() = std::move(oracle);
-}
-
-// The base snapshot the running patch was linked against. Four file-scope
-// pointers, matching the four theirs carries in this file -- their DWARF names
-// them base_app_snapshot_data, base_app_snapshot_instructions,
-// base_vm_snapshot_data and base_vm_snapshot_instructions.
-//
-// Pointers, not copies: the embedder maps these out of the app binary and keeps
-// them alive for the life of the process.
-static const uint8_t* base_app_snapshot_data = nullptr;
-static const uint8_t* base_app_snapshot_instructions = nullptr;
-static const uint8_t* base_vm_snapshot_data = nullptr;
-static const uint8_t* base_vm_snapshot_instructions = nullptr;
-
-// The raw mappings Shorebird_SetBaseSnapshots was handed. The isolate ones are
-// the pair a base instructions table has to be built over.
-const uint8_t* BaseSnapshotData() {
-  return base_app_snapshot_data;
-}
-const uint8_t* BaseSnapshotInstructionsBuffer() {
-  return base_app_snapshot_instructions;
-}
-
-// Their name, from the DWARF (runtime/vm/shorebird.cc:161), returning uword.
-// The base instructions image starts at its own buffer: upstream's
-// ImageReader::GetBareInstructionsAt(0) is exactly `instructions_image + 0`.
-uword BaseSnapshotInstructions() {
-  return base_app_snapshot_instructions == nullptr
-             ? 0
-             : reinterpret_cast<uword>(Auth(base_app_snapshot_instructions));
-}
-
-// The other end of the same range. Upstream's GetBareInstructionsEnd, which
-// needs only the instructions image -- no data image, no ImageReader state.
-uword BaseSnapshotInstructionsEnd() {
-  if (base_app_snapshot_instructions == nullptr) return 0;
-  TextImage image(base_app_snapshot_instructions);
+uword BaseSnapshotInstructionsEnd(const IsolateGroup* group) {
+  const auto* base = group->source()->flags.base_snapshot_instructions;
+  if (base == nullptr) return 0;
+  TextImage image(base);
   return reinterpret_cast<uword>(image.object_start()) + image.object_size();
-}
-
-static bool BaseSnapshotsAreSet() {
-  return base_app_snapshot_data != nullptr &&
-         base_app_snapshot_instructions != nullptr &&
-         base_vm_snapshot_data != nullptr &&
-         base_vm_snapshot_instructions != nullptr;
 }
 
 // Range of an instructions image, the same two bounds BaseSnapshotInstructions
@@ -220,8 +243,35 @@ static bool PcInImage(const uint8_t* image, uword pc) {
   return pc >= start && pc < end;
 }
 
+// 按非符号化栈的 virt 规则计算调用地址在指定镜像中的偏移。
+static bool StackFrameOffset(const uint8_t* text, uword pc, uint64_t* offset) {
+  if (text == nullptr) return false;
+  const TextImage image(text);
+  if (!image.contains(pc)) return false;
+  *offset = pc - image.instructions_address();
+  if (image.compiled_to_shared_object()) {
+    *offset += image.instructions_relocated_address();
+  }
+  return true;
+}
+
+Dart_StackFrameImage SnapshotFrameOffset(const IsolateGroup* group,
+                                         uword pc,
+                                         uint64_t* offset) {
+  const auto* source = group->source();
+  if (StackFrameOffset(source->snapshot_text, pc, offset)) {
+    return Dart_StackFrameImage_Isolate;
+  }
+  if (StackFrameOffset(source->flags.base_snapshot_instructions, pc, offset)) {
+    return Dart_StackFrameImage_Base;
+  }
+  *offset = 0;
+  return Dart_StackFrameImage_None;
+}
+
 bool InBaseSnapshot(IsolateGroup* group, uword pc) {
-  return PcInImage(base_app_snapshot_instructions, pc);
+  return group != nullptr &&
+         PcInImage(group->source()->flags.base_snapshot_instructions, pc);
 }
 
 bool InPatchSnapshot(IsolateGroup* group, uword pc) {
@@ -248,34 +298,18 @@ bool UnwrapEntryPoint(IsolateGroup* group, uword entry_point, uword& target) {
 
 }  // namespace dart
 
-DART_EXPORT void Shorebird_SetBaseSnapshots(
-    const uint8_t* isolate_snapshot_data,
-    const uint8_t* isolate_snapshot_instructions,
-    const uint8_t* vm_snapshot_data,
-    const uint8_t* vm_snapshot_instructions) {
-  dart::base_app_snapshot_data = isolate_snapshot_data;
-  dart::base_app_snapshot_instructions = isolate_snapshot_instructions;
-  dart::base_vm_snapshot_data = vm_snapshot_data;
-  dart::base_vm_snapshot_instructions = vm_snapshot_instructions;
-}
-
-// Theirs ands three things (0x7ba16c): the oracle, and two of the base-snapshot
-// globals. Which two is not recoverable -- they are file-scope statics with no
-// symbols -- but SetBaseSnapshots writes all four in one call, so "those two
-// are set" and "all four are set" cannot disagree at runtime.
-DART_EXPORT bool Shorebird_UsingLinking(void) {
-  return dart::LinkOracle::shared() != nullptr && dart::BaseSnapshotsAreSet();
-}
-
-DART_EXPORT int Shorebird_ReadLinkHeader(const uint8_t* buffer, size_t size) {
-  std::unique_ptr<dart::LinkOracle> oracle =
-      dart::LinkOracle::fromBuffer(buffer, size);
-  if (oracle == nullptr) {
-    // No usable header. Zero tells the caller to load the file as a plain ELF,
-    // which is what their PatchCacheEntry::Create does with the return value.
+// 返回补丁 ELF 的文件偏移，普通 ELF 或空输入返回 0，损坏的头返回 -1。
+DART_EXPORT int Shorebird_LinkHeaderOffset(const uint8_t* buffer,
+                                           intptr_t buffer_size) {
+  if (buffer_size < 0) return -1;
+  if (buffer == nullptr || buffer_size == 0) return 0;
+  if (buffer_size >= 4 && memcmp(buffer,
+                                 "\x7f"
+                                 "ELF",
+                                 4) == 0)
     return 0;
-  }
-  const int elf_offset = static_cast<int>(oracle->header_size());
-  dart::LinkOracle::Install(std::move(oracle));
-  return elf_offset;
+  const size_t offset = dart::LinkOracle::ReadHeaderSize(buffer, buffer_size);
+  return offset == 0 || offset >= static_cast<size_t>(buffer_size)
+             ? -1
+             : static_cast<int>(offset);
 }

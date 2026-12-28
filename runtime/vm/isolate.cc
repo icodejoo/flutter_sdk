@@ -17,6 +17,7 @@
 #include "vm/class_finalizer.h"
 #include "vm/code_observers.h"
 #include "vm/compiler/jit/compiler.h"
+#include "vm/dart_api_impl.h"
 #include "vm/dart_api_message.h"
 #include "vm/dart_api_state.h"
 #include "vm/dart_entry.h"
@@ -45,10 +46,10 @@
 #include "vm/service.h"
 #include "vm/service_event.h"
 #include "vm/service_isolate.h"
+#include "vm/shorebird/wrapper.h"
 #include "vm/simulator.h"
 #include "vm/stack_frame.h"
 #include "vm/stub_code.h"
-#include "vm/shorebird/wrapper.h"
 #include "vm/symbols.h"
 #include "vm/tags.h"
 #include "vm/thread.h"
@@ -1625,6 +1626,14 @@ static MessageHandler::MessageStatus StoreError(Thread* thread,
   return MessageHandler::kError;
 }
 
+static std::atomic<Dart_UnhandledExceptionCallback> unhandled_callback{nullptr};
+
+// 注册非系统 isolate 的未处理异常回调，传空指针清除。
+DART_EXPORT void Dart_SetUnhandledExceptionCallback(
+    Dart_UnhandledExceptionCallback callback) {
+  unhandled_callback.store(callback);
+}
+
 MessageHandler::MessageStatus IsolateMessageHandler::ProcessUnhandledException(
     const Error& result) {
   if (FLAG_trace_isolates) {
@@ -1678,6 +1687,14 @@ MessageHandler::MessageStatus IsolateMessageHandler::ProcessUnhandledException(
   } else {
     bool has_listener =
         I->NotifyErrorListeners(exception_cstr, stacktrace_cstr);
+    const auto callback = unhandled_callback.load();
+    if (callback != nullptr && !Isolate::IsSystemIsolate(I) &&
+        !Isolate::IsVMInternalIsolate(I)) {
+      Api::Scope scope(T);
+      Dart_Handle error = Api::NewHandle(T, result.ptr());
+      TransitionVMToNative transition(T);
+      callback(error, has_listener);
+    }
     if (I->ErrorsFatal()) {
       if (has_listener) {
         T->ClearStickyError();
@@ -1714,6 +1731,10 @@ void IsolateGroup::FlagsInitialize(Dart_IsolateFlags* api_flags) {
   api_flags->is_service_isolate = false;
   api_flags->is_kernel_isolate = false;
   api_flags->null_safety = true;
+  api_flags->base_snapshot_data = nullptr;
+  api_flags->base_snapshot_instructions = nullptr;
+  api_flags->link_header = nullptr;
+  api_flags->link_header_size = 0;
 }
 
 void IsolateGroup::FlagsCopyTo(Dart_IsolateFlags* api_flags) {
@@ -1725,6 +1746,12 @@ void IsolateGroup::FlagsCopyTo(Dart_IsolateFlags* api_flags) {
   api_flags->is_service_isolate = false;
   api_flags->is_kernel_isolate = false;
   api_flags->null_safety = true;
+  // 指针字段由共享的 source 持有，不经过 FlagsCopyFrom 的布尔位域。
+  const auto& flags = source()->flags;
+  api_flags->base_snapshot_data = flags.base_snapshot_data;
+  api_flags->base_snapshot_instructions = flags.base_snapshot_instructions;
+  api_flags->link_header = flags.link_header;
+  api_flags->link_header_size = flags.link_header_size;
 }
 
 void IsolateGroup::FlagsCopyFrom(const Dart_IsolateFlags& api_flags) {

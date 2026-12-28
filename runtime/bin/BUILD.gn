@@ -44,9 +44,14 @@ config("export_api_symbols") {
     ldflags = [
       "-Wl,-exported_symbol",
       "-Wl,_Dart_*",
+      "-Wl,-exported_symbol",
+      "-Wl,_Shorebird_LinkHeaderOffset",
     ]
   } else {
-    ldflags = [ "-Wl,--export-dynamic-symbol=Dart_*" ]
+    ldflags = [
+      "-Wl,--export-dynamic-symbol=Dart_*",
+      "-Wl,--export-dynamic-symbol=Shorebird_LinkHeaderOffset",
+    ]
   }
 }
 
@@ -1398,4 +1403,3 @@ static_library("dart_embedder_runtime_jit") {
   output_name = "dart_embedder_runtime_jit"
   deps = [ ":dart_embedder_runtime_jit_set" ]
 }
-

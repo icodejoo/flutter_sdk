@@ -307,7 +307,8 @@ static AppSnapshot* TryReadAppSnapshotElf(const char* script_name,
     if (memory == nullptr) return nullptr;
     const uint8_t* address =
         reinterpret_cast<const uint8_t*>(memory->address());
-    handle = Dart_LoadELF_Memory(address + file_offset, file->Length(), &error,
+    handle = Dart_LoadELF_Memory(address + file_offset,
+                                 file->Length() - file_offset, &error,
                                  &snapshot_data_buffer, &snapshot_text_buffer);
     delete memory;
     file->Release();
@@ -346,9 +347,10 @@ class MachODylibAppSnapshot : public AppSnapshot {
     // 64-byte boundary; the runtime uses these same sizes when it exposes
     // the base byte stream to the updater. Without them --dump_blobs omits
     // the extra block for Mach-O while retaining it for ELF.
-    *data_size = snapshot_data_ != nullptr
-                     ? Dart_SnapshotDataSize(snapshot_data_)
-                     : 0;
+    *data_size =
+        snapshot_data_ != nullptr
+            ? static_cast<intptr_t>(Dart_SnapshotDataSize(snapshot_data_))
+            : 0;
   }
 
  private:
@@ -719,7 +721,8 @@ bool Snapshot::IsPEFormattedBinary(const char* filename) {
 
 AppSnapshot* Snapshot::TryReadAppSnapshot(const char* script_uri,
                                           bool force_load_from_memory,
-                                          bool decode_uri) {
+                                          bool decode_uri,
+                                          intptr_t offset) {
   CStringUniquePtr decoded_path(nullptr);
   const char* script_name = nullptr;
   if (decode_uri) {
@@ -743,7 +746,7 @@ AppSnapshot* Snapshot::TryReadAppSnapshot(const char* script_uri,
   }
   RefCntReleaseScope<File> rs(file);
 
-  const intptr_t offset = 0;
+  if (offset < 0 || (offset != 0 && offset >= file->Length())) return nullptr;
 #if defined(DART_PRECOMPILED_RUNTIME)
   return TryReadAppSnapshotAt(script_name, *file, offset,
                               force_load_from_memory);

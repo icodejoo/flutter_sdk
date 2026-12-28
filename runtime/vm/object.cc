@@ -16131,6 +16131,8 @@ CodePtr InstructionsTable::FindCode(InstructionsTablePtr table, uword pc) {
            Smi::Value(table.untag()->code_objects()->untag()->length()));
     ObjectPtr result =
         table.untag()->code_objects()->untag()->element(code_index);
+    // 基线表只为实际链接到补丁的指令填充 Code。
+    if (result == Object::null()) return Code::null();
     ASSERT(result->IsCode());
     // Note: can't use Code::RawCast(...) here because it allocates handles
     // in DEBUG mode.

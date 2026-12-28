@@ -61,7 +61,8 @@ class Snapshot {
   static AppSnapshot* TryReadAppendedAppSnapshot(const char* container_path);
   static AppSnapshot* TryReadAppSnapshot(const char* script_uri,
                                          bool force_load_from_memory = false,
-                                         bool decode_uri = true);
+                                         bool decode_uri = true,
+                                         intptr_t offset = 0);
   static std::pair<AppSnapshot*, CStringUniquePtr> TryReadSDKSnapshot(
       const char* snapshot_name,
       bool verbose = true);

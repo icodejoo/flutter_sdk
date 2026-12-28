@@ -117,14 +117,6 @@ class Simulator {
     shorebird_startup_threshold_ = enabled ? 0ULL : ~0ULL;
   }
 
-  // B4: Pre-populate link table from vmcode file BEFORE isolate creation.
-  // Entries are stored globally and applied when Simulator::Current() is first called.
-  static void SetPendingVmcodeFile(const char* path);
-  // flutter_hot_patcher OTA: store original BASE instructions address for cpu_off resolution
-  static void SetOriginalBaseInstructions(uword base_ptr);
-  static void ApplyPendingVmcodeIfNeeded(Simulator* sim,
-                                          uword base_instr_base);
-
   void SetLinkedFunction(uword sim_offset, uword cpu_offset) {
     if (cpu_offset == 0) {
       shorebird_link_table_.erase(sim_offset);
@@ -218,11 +210,6 @@ class Simulator {
   std::unordered_map<uword, uword> shorebird_link_table_;
   uword shorebird_base_instructions_base_ = 0;
   uint64_t shorebird_startup_threshold_ = ~0ULL;  // disabled until set; 0 = always fire
-
-  // B4: Pending vmcode file path (set before isolate creation)
-  static const char* s_pending_vmcode_path_;
-  static bool s_pending_vmcode_applied_;
-  static uword s_base_instructions_ptr_;  // flutter_hot_patcher OTA
 
   // Registered breakpoints.
   Instr* break_pc_;

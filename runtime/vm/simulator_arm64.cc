@@ -27,72 +27,6 @@
 
 namespace dart {
 
-// flutter_hot_patcher B4: Static members for pending vmcode pre-loading
-const char* Simulator::s_pending_vmcode_path_ = nullptr;
-bool Simulator::s_pending_vmcode_applied_ = false;
-// flutter_hot_patcher OTA: base (original binary) instructions address.
-// When non-zero, cpu_off entries use this base instead of the patch snapshot base,
-// enabling true OTA patching where patch snapshot ≠ base snapshot.
-uword Simulator::s_base_instructions_ptr_ = 0;
-
-void Simulator::SetPendingVmcodeFile(const char* path) {
-  s_pending_vmcode_path_ = path;
-  s_pending_vmcode_applied_ = false;
-}
-
-// flutter_hot_patcher OTA: store the address of the original (BASE) snapshot instructions.
-// Call BEFORE replacing kDartIsolateSnapshotInstructions with PATCH instructions.
-void Simulator::SetOriginalBaseInstructions(uword base_ptr) {
-  s_base_instructions_ptr_ = base_ptr;
-}
-
-void Simulator::ApplyPendingVmcodeIfNeeded(Simulator* sim, uword patch_instr_base) {
-  if (s_pending_vmcode_path_ == nullptr || s_pending_vmcode_applied_) return;
-  s_pending_vmcode_applied_ = true;
-  
-  FILE* f = fopen(s_pending_vmcode_path_, "rb");
-  if (f == nullptr) return;
-  
-  // flutter_hot_patcher OTA: new header format reads N, instr_size, data_size.
-  // Old format (just N): instr_size and data_size will be small/garbage but harmless.
-  uint32_t n_entries = 0, instr_size = 0, data_size = 0;
-  if (fread(&n_entries, 4, 1, f) != 1) { fclose(f); return; }
-  if (n_entries < 65536) {
-    // Peek next two uint32s — may be instr_size/data_size (OTA format) or link entries (old format)
-    // OTA format: byte 4-7 = instr_size (>0), byte 8-11 = data_size (>0)
-    // Old format: byte 4-7 = sim_off of first entry (could be any value)
-    // We distinguish by checking if s_pending_vmcode_instr_size_ was set (see below).
-    fread(&instr_size, 4, 1, f);
-    fread(&data_size, 4, 1, f);
-    // If instr_size looks implausible (>10MB or 0 with data_size>0), treat as old format
-    if (instr_size == 0 || instr_size > 10*1024*1024) {
-      // Old format: rewind to after n_entries
-      rewind(f);
-      fread(&n_entries, 4, 1, f);  // re-read n_entries
-      instr_size = 0; data_size = 0;
-    }
-  }
-  
-  // cpu_off base: use original BASE instructions if available (OTA), else patch base (self-self)
-  uword cpu_base = (s_base_instructions_ptr_ != 0) ? s_base_instructions_ptr_ : patch_instr_base;
-  
-  sim->SetSimToCpuStartupThreshold(50000000ULL);
-  sim->SetBaseInstructionsBase(0);  // absolute addresses
-  
-  uint32_t applied = 0;
-  for (uint32_t i = 0; i < n_entries; i++) {
-    uint32_t sim_off = 0, cpu_off = 0;
-    if (fread(&sim_off, 4, 1, f) != 1 || fread(&cpu_off, 4, 1, f) != 1) break;
-    // sim_off is relative to PATCH instructions; cpu_off is relative to BASE instructions
-    sim->SetLinkedFunction(patch_instr_base + sim_off, cpu_base + cpu_off);
-    applied++;
-  }
-  fclose(f);
-  
-  THR_Print("[B4] Applied %u vmcode link entries (patch_base=0x%lx, cpu_base=0x%lx, threshold 50M)\n",
-            applied, (unsigned long)patch_instr_base, (unsigned long)cpu_base);
-}
-
 // constants_arm64.h does not define LR constant to prevent accidental direct
 // use of it during code generation. However using LR directly is okay in this
 // file because it is a simulator.
@@ -1001,16 +935,6 @@ Simulator* Simulator::Current() {
     NoSafepointScope no_safepoint;
     simulator = new Simulator();
     thread->set_simulator(simulator);
-    // flutter_hot_patcher B4: Apply pending vmcode link table if set before isolate creation
-    if (s_pending_vmcode_path_ != nullptr) {
-      // Get isolate snapshot instructions base from current isolate
-      // Use the same base as what ApplyPendingVmcodeIfNeeded would use
-      // The base is the kDartIsolateSnapshotInstructions of the BASE snapshot
-      // Since we're in DART_INCLUDE_SIMULATOR mode, this is accessible via the loaded snapshot
-      uword base = reinterpret_cast<uword>(
-          thread->isolate_group()->source()->snapshot_text);
-      ApplyPendingVmcodeIfNeeded(simulator, base);
-    }
   }
   return simulator;
 }
@@ -2586,82 +2510,89 @@ void Simulator::DecodeUnconditionalBranchReg(Instr* instr) {
         const int64_t dest = get_register(rn, instr->RnMode());
         const int64_t ret = get_pc() + Instr::kInstrSize;
 
-        // flutter_hot_patcher A2: SimulatorToCPU — if dest is a linked function,
-        // call the base snapshot's native code instead of interpreting.
-        // Only activate after startup completes (50M instructions minimum).
-        // This prevents crashing on startup-phase functions that need consistent state.
-        if (!shorebird_link_table_.empty() && icount_ > shorebird_startup_threshold_) {
-          // Link table keyed by absolute address of the linked function's entry
-          // in the PATCH snapshot's instruction space.
+        // 手动表仅供模拟器测试。实际地址对在反序列化时按组记录。
+        uword cpu_entry = 0;
+        if (icount_ > shorebird_startup_threshold_) {
           auto it = shorebird_link_table_.find(static_cast<uword>(dest));
           if (it != shorebird_link_table_.end()) {
-            // flutter_hot_patcher B3/C6: this used to bail out when
-            // Thread::HasScheduledInterrupts() was true, via a `break` whose
-            // comment claimed it fell through to the normal simulated BLR. It
-            // does not -- inside a switch case `break` leaves the switch, so the
-            // call was skipped outright and the callee never ran. That is what
-            // ShorebirdSimToCpu_BasicCall caught as "expected 42 but was 21":
-            // 21 is the argument, untouched.
-            //
-            // Worse, interrupts are pending essentially always (observed at
-            // instruction 6 of a trivial unit test), so the escape almost never
-            // happened at all.
-            //
-            // The guard is dropped rather than repaired. Escaping is safe here:
-            // the target is ordinary Dart AOT code which checks safepoints
-            // itself, the escape passes THR so those checks see the right
-            // thread, and a SimulatorSetjmpBuffer is installed below so a Dart
-            // exception thrown out of native code unwinds correctly. Letting the
-            // Simulator interpret instead is not a workable alternative: that
-            // path hangs, because it ends up interpreting compiled C++ rather
-            // than Dart code.
-            const uword cpu_entry = shorebird_base_instructions_base_ + it->second;
-            // Advance PC past the BLR (SimulatorToCPU handles the "call" inline).
-            // Do NOT set LR — the called function returns in C++, so we never
-            // execute a ret instruction in the callee. LR must remain unchanged
-            // so that when the Simulator-level ret executes, it returns correctly.
-            set_pc(ret);
-            memory_.FlushAll();
-#if defined(__aarch64__)
-            // Transfer current simulated registers to native call.
-            const int64_t a0 = get_register(R0), a1 = get_register(R1);
-            const int64_t a2 = get_register(R2), a3 = get_register(R3);
-            const int64_t a4 = get_register(R4), a5 = get_register(R5);
-            const int64_t a6 = get_register(R6), a7 = get_register(R7);
-            // Use InvokeWithTHR to set x26=THR before calling.
-            // Use Thread::Current() instead of simulated THR (x26) because
-            // during startup the simulated x26 is initialized to a garbage icount value.
-            // Declared inside the __aarch64__ block: it is only used here, and
-            // gen_snapshot cross-compiles this file for x86_64, where an
-            // outer declaration trips -Werror=unused-variable.
-            Thread* current_thr_b3 = Thread::Current();
-            const int64_t thr_val = (current_thr_b3 != nullptr)
-                ? reinterpret_cast<int64_t>(current_thr_b3)
-                : get_register(THR);
-            const int64_t pp_val = get_register(PP);  // PP from simulated regs
-            // flutter_hot_patcher B3: Install SimulatorSetjmpBuffer so that Dart
-            // exceptions thrown from native code propagate back through the
-            // Simulator correctly (via Simulator::JumpToFrame → longjmp here).
-            {
-              SimulatorSetjmpBuffer buffer(this);
-              if (!setjmp(buffer.buffer_)) {
-                const int64_t result = InvokeWithTHR(
-                    cpu_entry, static_cast<uword>(thr_val),
-                    static_cast<uword>(pp_val),
-                    a0, a1, a2, a3, a4, a5, a6, a7);
-                // Do NOT call ClobberVolatileRegisters() here: it would clobber
-                // LR, causing the subsequent ret to jump to garbage.
-                set_register(instr, R0, result);
-              }
-              // else: Dart exception thrown; Simulator PC/SP/FP updated by
-              // JumpToFrame. Continue simulation from the updated PC.
-            }
-            break;
-#else
-            // Non-ARM64: fall through to normal interpreted execution
-            (void)cpu_entry;
-#endif  // __aarch64__
+            cpu_entry = shorebird_base_instructions_base_ + it->second;
           }
+        }
+#if defined(HOST_ARCH_ARM64)
+        constexpr uint64_t kStartupInstructions = 50000000;
+        if (cpu_entry == 0 && icount_ > kStartupInstructions) {
+          auto* group = Thread::Current()->isolate_group();
+          if (group != nullptr && group->source()->link_oracle) {
+            cpu_entry = group->source()->link_oracle->LinkedEntry(dest);
+          }
+        }
+#endif
+        if (cpu_entry != 0) {
+          // flutter_hot_patcher B3/C6: this used to bail out when
+          // Thread::HasScheduledInterrupts() was true, via a `break` whose
+          // comment claimed it fell through to the normal simulated BLR. It
+          // does not -- inside a switch case `break` leaves the switch, so the
+          // call was skipped outright and the callee never ran. That is what
+          // ShorebirdSimToCpu_BasicCall caught as "expected 42 but was 21":
+          // 21 is the argument, untouched.
+          //
+          // Worse, interrupts are pending essentially always (observed at
+          // instruction 6 of a trivial unit test), so the escape almost never
+          // happened at all.
+          //
+          // The guard is dropped rather than repaired. Escaping is safe here:
+          // the target is ordinary Dart AOT code which checks safepoints
+          // itself, the escape passes THR so those checks see the right
+          // thread, and a SimulatorSetjmpBuffer is installed below so a Dart
+          // exception thrown out of native code unwinds correctly. Letting the
+          // Simulator interpret instead is not a workable alternative: that
+          // path hangs, because it ends up interpreting compiled C++ rather
+          // than Dart code.
+          // Advance PC past the BLR (SimulatorToCPU handles the "call" inline).
+          // Do NOT set LR — the called function returns in C++, so we never
+          // execute a ret instruction in the callee. LR must remain unchanged
+          // so that when the Simulator-level ret executes, it returns correctly.
+          set_pc(ret);
+          memory_.FlushAll();
+#if defined(__aarch64__)
+          // Transfer current simulated registers to native call.
+          const int64_t a0 = get_register(R0), a1 = get_register(R1);
+          const int64_t a2 = get_register(R2), a3 = get_register(R3);
+          const int64_t a4 = get_register(R4), a5 = get_register(R5);
+          const int64_t a6 = get_register(R6), a7 = get_register(R7);
+          // Use InvokeWithTHR to set x26=THR before calling.
+          // Use Thread::Current() instead of simulated THR (x26) because
+          // during startup the simulated x26 is initialized to a garbage icount value.
+          // Declared inside the __aarch64__ block: it is only used here, and
+          // gen_snapshot cross-compiles this file for x86_64, where an
+          // outer declaration trips -Werror=unused-variable.
+          Thread* current_thr_b3 = Thread::Current();
+          const int64_t thr_val =
+              (current_thr_b3 != nullptr)
+                  ? reinterpret_cast<int64_t>(current_thr_b3)
+                  : get_register(THR);
+          const int64_t pp_val = get_register(PP);  // PP from simulated regs
+          // flutter_hot_patcher B3: Install SimulatorSetjmpBuffer so that Dart
+          // exceptions thrown from native code propagate back through the
+          // Simulator correctly (via Simulator::JumpToFrame → longjmp here).
+          {
+            SimulatorSetjmpBuffer buffer(this);
+            if (!setjmp(buffer.buffer_)) {
+              const int64_t result = InvokeWithTHR(
+                  cpu_entry, static_cast<uword>(thr_val),
+                  static_cast<uword>(pp_val), a0, a1, a2, a3, a4, a5, a6, a7);
+              // Do NOT call ClobberVolatileRegisters() here: it would clobber
+              // LR, causing the subsequent ret to jump to garbage.
+              set_register(instr, R0, result);
+            }
+            // else: Dart exception thrown; Simulator PC/SP/FP updated by
+            // JumpToFrame. Continue simulation from the updated PC.
+          }
+          break;
+#else
+          // Non-ARM64: fall through to normal interpreted execution
+          (void)cpu_entry;
+#endif  // __aarch64__
         }
 
         // Set LR first so that the profiler does not get confused by
@@ -4914,28 +4845,6 @@ void Simulator::JumpToFrame(uword pc, uword sp, uword fp, Thread* thread) {
 }
 
 }  // namespace dart
-
-// flutter_hot_patcher B4: C-linkage shims for dart_harness.c
-#if defined(DART_INCLUDE_SIMULATOR)
-extern "C" bool fhp_shorebird_load_vmcode(const char* vmcode_path) {
-  if (vmcode_path == nullptr) return false;
-  FILE* f = fopen(vmcode_path, "rb");
-  if (f == nullptr) return false;
-  uint32_t n_entries = 0;
-  if (fread(&n_entries, 4, 1, f) != 1) { fclose(f); return false; }
-  fclose(f);
-  if (n_entries > 65536) return false;
-  dart::Simulator::SetPendingVmcodeFile(vmcode_path);
-  return n_entries > 0;
-}
-
-// flutter_hot_patcher OTA: register BASE instructions address so cpu_off entries
-// resolve against the original binary snapshot (not the PATCH snapshot).
-extern "C" void fhp_set_base_instructions(const void* base_ptr) {
-  dart::Simulator::SetOriginalBaseInstructions(
-      reinterpret_cast<dart::uword>(base_ptr));
-}
-#endif  // defined(DART_INCLUDE_SIMULATOR)
 
 #endif  // defined(SIMULATOR_AVAILABLE)
 

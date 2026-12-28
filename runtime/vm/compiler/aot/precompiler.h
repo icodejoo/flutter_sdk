@@ -521,6 +521,9 @@ class Obfuscator : public ValueObject {
   // |pairs| is the flat original/renamed sequence; both must be Symbols.
   static void DeserializeMap(Thread* thread, const GrowableObjectArray& pairs);
 
+  // 验证完整 JSON 后恢复映射，失败时保留原有状态。
+  static bool LoadMap(Thread* thread, const uint8_t* buffer, intptr_t length);
+
   void PreventRenaming(const char* name);
   void PreventRenaming(const String& name) { state_->PreventRenaming(name); }
 

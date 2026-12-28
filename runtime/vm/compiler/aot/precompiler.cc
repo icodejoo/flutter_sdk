@@ -4028,6 +4028,7 @@ static bool ReadEscapedString(const char** cursor,
   if ((p == end) || (*p != '"')) return false;
   p++;
   while ((p != end) && (*p != '"')) {
+    if (static_cast<uint8_t>(*p) < 0x20) return false;
     if (*p != '\\') {
       out->AddChar(*p++);
       continue;
@@ -4094,6 +4095,48 @@ static bool ReadEscapedString(const char** cursor,
   return true;
 }
 
+bool Obfuscator::LoadMap(Thread* thread,
+                         const uint8_t* buffer,
+                         intptr_t length) {
+  if (buffer == nullptr || length <= 0 || !Utf8::IsValid(buffer, length)) {
+    return false;
+  }
+  Zone* zone = thread->zone();
+  const char* cursor = reinterpret_cast<const char*>(buffer);
+  const char* end = cursor + length;
+  auto skip_space = [&]() {
+    while (cursor != end && (*cursor == ' ' || *cursor == '\t' ||
+                             *cursor == '\r' || *cursor == '\n')) {
+      ++cursor;
+    }
+  };
+  skip_space();
+  if (cursor == end || *cursor++ != '[') return false;
+  skip_space();
+  const auto& pairs =
+      GrowableObjectArray::Handle(zone, GrowableObjectArray::New());
+  ZoneTextBuffer name(zone);
+  auto& symbol = String::Handle(zone);
+  while (cursor != end && *cursor != ']') {
+    if (pairs.Length() > 0) {
+      if (*cursor++ != ',') return false;
+      skip_space();
+    }
+    name.Clear();
+    if (!ReadEscapedString(&cursor, end, &name)) return false;
+    symbol = Symbols::New(thread, name.buffer(), name.length());
+    pairs.Add(symbol);
+    skip_space();
+  }
+  if (cursor == end || *cursor++ != ']' || (pairs.Length() % 2) != 0) {
+    return false;
+  }
+  skip_space();
+  if (cursor != end) return false;
+  DeserializeMap(thread, pairs);
+  return true;
+}
+
 // Reads the file named by --load_obfuscation_map and installs the renaming map
 // it holds, which is the JSON array of names Dart_GetObfuscationMap writes.
 static void LoadObfuscationMapFromFile(Thread* thread) {
@@ -4119,42 +4162,11 @@ static void LoadObfuscationMapFromFile(Thread* thread) {
           FLAG_load_obfuscation_map);
   }
 
-  Zone* zone = thread->zone();
-  const char* cursor = reinterpret_cast<const char*>(buffer);
-  const char* end = cursor + length;
-  if ((cursor == end) || (*cursor++ != '[')) {
-    FATAL("Obfuscation map %s is not a JSON array", FLAG_load_obfuscation_map);
-  }
-
-  const GrowableObjectArray& pairs =
-      GrowableObjectArray::Handle(zone, GrowableObjectArray::New());
-  ZoneTextBuffer name(zone);
-  while ((cursor != end) && (*cursor != ']')) {
-    if ((pairs.Length() > 0) && (*cursor++ != ',')) {
-      FATAL("Obfuscation map %s: entries must be comma separated",
-            FLAG_load_obfuscation_map);
-    }
-    name.Clear();
-    if (!ReadEscapedString(&cursor, end, &name)) {
-      FATAL("Obfuscation map %s: entry %" Pd " is not a valid string",
-            FLAG_load_obfuscation_map, pairs.Length());
-    }
-    // The renaming map is keyed by identity, so every name has to be a Symbol.
-    pairs.Add(
-        String::Handle(zone, Symbols::New(thread, name.buffer(), name.length())));
-  }
-  if (cursor == end) {
-    FATAL("Obfuscation map %s is missing its closing bracket",
-          FLAG_load_obfuscation_map);
-  }
-  if ((pairs.Length() % 2) != 0) {
-    FATAL("Obfuscation map %s holds %" Pd
-          " names, expected pairs of (original, obfuscated)",
-          FLAG_load_obfuscation_map, pairs.Length());
-  }
+  const bool valid = Obfuscator::LoadMap(thread, buffer, length);
   free(buffer);
-
-  Obfuscator::DeserializeMap(thread, pairs);
+  if (!valid) {
+    FATAL("Invalid obfuscation map: %s", FLAG_load_obfuscation_map);
+  }
 }
 
 Obfuscator::Obfuscator(Thread* thread, const String& private_key)

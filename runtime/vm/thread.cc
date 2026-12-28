@@ -1728,8 +1728,8 @@ void Thread::SetupDartMutatorStateDependingOnSnapshot(IsolateGroup* group) {
     // accessors and an offset getter and were never written by anything; this
     // is the writer. Zero when no base has been set, which is every case that
     // is not a patched app.
-    base_instructions_entry_point_ = BaseSnapshotInstructions();
-    base_instructions_end_ = BaseSnapshotInstructionsEnd();
+    base_instructions_entry_point_ = BaseSnapshotInstructions(group);
+    base_instructions_end_ = BaseSnapshotInstructionsEnd(group);
 
     // resume_on_{cpu,simulator}_entry_point_ -- the two stubs Resume's
     // have_base_range arm jumps to -- used to be written here, because nothing

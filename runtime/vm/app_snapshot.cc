@@ -9976,8 +9976,9 @@ void Deserializer::PrintShorebirdStats() {
   OS::PrintErr("Shorebird stats:\n");
   OS::PrintErr("  Has shorebird base instructions table: %s\n",
                shorebird_base_instructions_table_.IsNull() ? "no" : "yes");
-  OS::PrintErr("  Has LinkOracle: %s\n",
-               LinkOracle::shared() != nullptr ? "yes" : "no");
+  OS::PrintErr(
+      "  Has LinkOracle: %s\n",
+      isolate_group()->source()->link_oracle != nullptr ? "yes" : "no");
   OS::PrintErr("  CPU instructions length: %zu\n",
                static_cast<size_t>(stats_.cpu_instructions_length_));
   OS::PrintErr("  Sim instructions length: %zu\n",
@@ -10371,12 +10372,16 @@ Deserializer::EntryPoints Deserializer::WrapCode(CodePtr code,
   // (0x73af28: two `ldr w` and a `cmp`), so a mismatched link is caught before
   // anything is rewritten rather than after.
   AssertInstructionMatch(base_entry, payload_start);
+#if defined(SIMULATOR_AVAILABLE) && defined(TARGET_ARCH_ARM64)
+  isolate_group()->source()->link_oracle->RecordEntry(payload_start,
+                                                      base_entry);
+#endif
 
   // :959 / :967 / :969. Find which base entry contains that pc, convert to a
   // code index, and register this Code there.
   const intptr_t entry = InstructionsTable::FindEntry(
       shorebird_base_instructions_table_.ptr(), base_entry, 0);
-  if (entry >= 0) {
+  if (entry >= shorebird_base_instructions_table_.FirstEntryWithCode()) {
     const intptr_t code_index =
         entry - shorebird_base_instructions_table_.FirstEntryWithCode();
     shorebird_base_instructions_table_.SetCodeAt(code_index, code);
@@ -10414,26 +10419,41 @@ Deserializer::EntryPoints Deserializer::WrapCode(CodePtr code,
 // offsets pair with which base offsets, and the base image those offsets are
 // into. Either one missing and every entry keeps its own address.
 bool Deserializer::IsLinkingEnabled() const {
-  return LinkOracle::shared() != nullptr &&
-         !shorebird_base_instructions_table_.IsNull();
+  return shorebird_base_instructions_buffer_ != nullptr &&
+         isolate_group()->source()->link_oracle != nullptr &&
+         !shorebird_base_instructions_table_.IsNull() &&
+         shorebird_base_instructions_table_.rodata() != nullptr;
 }
 
-// Shorebird. Their :950.
-//
-// The link table is keyed by offset into the instructions image, which is what
-// tools/linker.py writes, so the index has to be turned back into one first.
+// SBLT 以完整指令表索引配对，旧格式则直接以镜像偏移配对。
 LinkOracle::RunTargetOffset Deserializer::RunTargetForPatchIndex(
     intptr_t index) const {
-  const auto* const data = instructions_table_.rodata();
-  const intptr_t entry =
-      static_cast<intptr_t>(data->first_entry_with_code) + index;
-  ASSERT(0 <= entry);
-  ASSERT(entry < static_cast<intptr_t>(data->length));
-  return LinkOracle::shared()->RunTargetFromPatchOffset(
-      static_cast<int64_t>(data->entries()[entry].pc_offset));
+  const auto& oracle = isolate_group()->source()->link_oracle;
+  const auto* data = instructions_table_.rodata();
+  const intptr_t entry = data->first_entry_with_code + index;
+  ASSERT(entry >= 0 && entry < static_cast<intptr_t>(data->length));
+  const auto patch_offset = data->entries()[entry].pc_offset;
+  if (!oracle->uses_indices()) {
+    const auto target = oracle->RunTargetFromPatchOffset(patch_offset);
+    if (target.is_cpu()) {
+      const auto& table = shorebird_base_instructions_table_;
+      const uword pc = table.EntryPointForOffset(target.offset);
+      if (target.offset < 0 || !table.ContainsPc(pc) ||
+          !table.ContainsPc(pc + sizeof(uint32_t) - 1)) {
+        return {patch_offset, LinkOracle::RunTarget::sim};
+      }
+    }
+    return target;
+  }
+  const auto target = oracle->RunTargetFromPatchIndex(entry);
+  const auto* base = shorebird_base_instructions_table_.rodata();
+  if (target.is_sim() || target.offset < base->first_entry_with_code ||
+      target.offset >= base->length) {
+    return {patch_offset, LinkOracle::RunTarget::sim};
+  }
+  return {base->entries()[target.offset].pc_offset, LinkOracle::RunTarget::cpu};
 }
 
-// Shorebird. Their :958, and the assert it fails is at :919.
 void Deserializer::AssertInstructionMatch(uword base_pc, uword patch_pc) const {
   // One word, not the whole body. Theirs loads a single 32-bit word from each
   // address and compares them; a full comparison would need a length they do
@@ -10455,10 +10475,15 @@ void Deserializer::EndInstructions() {
       Array::Handle(instructions_table_.ptr()->untag()->code_objects());
   ASSERT(code_objects.Length() == instructions_index_);
 
+  const bool linked = IsLinkingEnabled();
   uword previous_end = image_reader_->GetBareInstructionsEnd();
   for (intptr_t i = instructions_index_ - 1; i >= 0; --i) {
     CodePtr code = Code::RawCast(code_objects.At(i));
-    uword start = Code::PayloadStartOf(code);
+    // 包装入口可能在另一镜像，长度仍须按补丁表中相邻的指令计算。
+    const uword start = linked
+                            ? instructions_table_.EntryPointAt(
+                                  instructions_table_.FirstEntryWithCode() + i)
+                            : Code::PayloadStartOf(code);
     ASSERT(start <= previous_end);
     code->untag()->instructions_length_ = previous_end - start;
     previous_end = start;
@@ -10476,6 +10501,8 @@ void Deserializer::EndInstructions() {
     ASSERT((!is_non_root_unit_ && tables.Length() == 0) ||
            (is_non_root_unit_ && tables.Length() > 0));
     tables.Add(instructions_table_, Heap::kOld);
+    // 根表保持在索引 0。基线表必须继续存活，供栈回溯和 GC 反查。
+    if (linked) tables.Add(shorebird_base_instructions_table_, Heap::kOld);
   }
 #endif
 }
@@ -10751,7 +10778,7 @@ void FullSnapshotWriter::WriteFullSnapshot(
 #endif  // defined(DART_PRECOMPILED_RUNTIME)
 
 // Shorebird. Build an InstructionsTable over the base snapshot -- the one the
-// running patch was linked against, handed in by Shorebird_SetBaseSnapshots.
+// running patch was linked against, provided in the isolate group flags.
 //
 // A patch replaces the app snapshot, so the base is present only as raw
 // mappings; nothing has deserialized it and there is no InstructionsTable for
@@ -10815,13 +10842,14 @@ bool ReadBaseSnapshotHeader(Thread* thread,
 
 InstructionsTablePtr ReadBaseInstructionsTable(Thread* thread) {
 #if defined(DART_PRECOMPILED_RUNTIME)
-  const uint8_t* const instructions = BaseSnapshotInstructionsBuffer();
+  const auto& flags = thread->isolate_group()->source()->flags;
+  const uint8_t* const instructions = flags.base_snapshot_instructions;
   if (instructions == nullptr) return InstructionsTable::null();
 
   const Snapshot* snapshot = nullptr;
   intptr_t instructions_table_len = 0;
   uint32_t instruction_table_data_offset = 0;
-  if (!ReadBaseSnapshotHeader(thread, BaseSnapshotData(), &snapshot,
+  if (!ReadBaseSnapshotHeader(thread, flags.base_snapshot_data, &snapshot,
                               &instructions_table_len,
                               &instruction_table_data_offset)) {
     return InstructionsTable::null();
@@ -10939,7 +10967,7 @@ char* FullSnapshotReader::ReadProgramSnapshot() {
       InstructionsTable::Handle(thread_->zone(),
                                 ReadBaseInstructionsTable(thread_));
   const uint8_t* const base_instructions_buffer =
-      BaseSnapshotInstructionsBuffer();
+      isolate_group()->source()->flags.base_snapshot_instructions;
 
   Deserializer deserializer(thread_, kind_, buffer_, size_, data_image_,
                             instructions_image_, /*is_non_root_unit=*/false,

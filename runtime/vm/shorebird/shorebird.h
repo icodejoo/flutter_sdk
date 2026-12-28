@@ -8,40 +8,20 @@
 #include <cstdint>
 #include <memory>
 #include <unordered_map>
+#include <vector>
 
 #include "platform/globals.h"
 
 namespace dart {
 
-// The runtime reader of the `.vmcode` link table.
-//
-// Reproduced from their `runtime/vm/shorebird/shorebird.h` (their file, their
-// class name), whose full shape -- byte size, member order, member offsets,
-// method set, signatures, enumerator values and declaration lines -- comes from
-// the DWARF their `Flutter.framework.dSYM` ships. Declaration lines from their
-// header are quoted per member so a future dSYM line-table differential has
-// something to compare against.
-//
-// Why it exists: a Shorebird patch is compiled by a *simulator* `gen_snapshot`,
-// so patch code cannot execute on the real CPU. The linker pairs every patch
-// function whose subgraph hash is unchanged with the base function it matches,
-// and writes those pairs into the `.vmcode` header. At load time this class
-// answers, per code offset, "does this run on the CPU or under the simulator" --
-// linked functions run the base's native code, everything else is simulated.
-//
-// The consumer is the deserializer: their `app_snapshot.cc:891` calls
-// `RunTargetFromPatchOffset`, and `Deserializer::WrapperForRunTarget`
-// (`app_snapshot.cc:894`, called from 944/951/993) turns the answer into the
-// entry-point wrapper that `WrapperAllocator::AllocateMetadata` hands out.
-// The base snapshot's instruction image bounds. Set by
-// Shorebird_SetBaseSnapshots; zero until then. Their DWARF names the first of
-// these BaseSnapshotInstructions (runtime/vm/shorebird.cc:161).
-uword BaseSnapshotInstructions();
-uword BaseSnapshotInstructionsEnd();
-const uint8_t* BaseSnapshotData();
-const uint8_t* BaseSnapshotInstructionsBuffer();
+class IsolateGroup;
 
-class LinkOracle {                                         // their :27
+// 返回指定组的基线指令范围，未配置时两个边界均为零。
+uword BaseSnapshotInstructions(const IsolateGroup* group);
+uword BaseSnapshotInstructionsEnd(const IsolateGroup* group);
+
+// 每组独立持有 SBLT 索引段或旧版偏移表。
+class LinkOracle {
  public:
   // their :77. A 4-byte enum, not a bool: the DWARF gives the underlying type
   // as `unsigned int` and both enumerator values.
@@ -60,41 +40,38 @@ class LinkOracle {                                         // their :27
     bool is_sim() const { return target == RunTarget::sim; }  // their :84
   };
 
-  // their :53. Takes ownership of the header bytes; `header_size` is the value
-  // `ReadHeaderSize` computed for them.
-  LinkOracle(std::unique_ptr<uint8_t[]> backing, size_t header_size);
-
   // their :59. Parses the front of a `.vmcode` image. Returns nullptr when the
   // buffer cannot hold the table it declares, so a truncated or hostile file is
   // rejected here rather than read out of bounds later.
   static std::unique_ptr<LinkOracle> fromBuffer(const uint8_t* buffer,
                                                 size_t size);
 
-  // their :63. The ELF's file offset: `4 + 8 * entry_count` rounded up to the
-  // snapshot alignment, because that is where the writer puts the ELF and
-  // Dart_LoadELF refuses an offset that is not page-aligned. 0 when `size`
-  // cannot even hold the count, cannot hold the table the count declares, or
-  // leaves no room for the ELF after the pad.
+  // 返回按 16 KiB 对齐的头长度，截断或格式错误时返回零。
   static size_t ReadHeaderSize(const uint8_t* buffer, size_t size);
 
   // their :56. False for a table that pairs nothing -- a patch in which every
   // function changed still produces a well-formed header with zero entries.
   bool HasPatch() const;
 
-  // their :58. Process-wide singleton, the same idiom as
-  // ShorebirdLinker::shared(). Null until Install() runs.
-  static LinkOracle* shared();
-
-  // Ours, not theirs: their installer lives in code we have not recovered, and
-  // a singleton nothing can populate is not testable. Takes ownership and
-  // replaces any previous oracle.
-  static void Install(std::unique_ptr<LinkOracle> oracle);
+  // 返回组内持有的 header，供同组创建 isolate 时复制 flags。
+  const uint8_t* header() const { return backing_.get(); }
 
   // their :75.
   size_t header_size() const { return header_size_; }
 
-  // Number of (patch, base) pairs the header carries.
+  // SBLT 返回连续段数，旧表返回配对数。
   intptr_t entry_count() const;
+
+  // SBLT 使用包含无 Code 前缀的完整指令表索引。
+  bool uses_indices() const { return int32_at(0) == kMagic; }
+  RunTargetOffset RunTargetFromPatchIndex(intptr_t index) const;
+
+  // 反序列化时记录已验证的地址对，供组内各模拟器查找。
+  void RecordEntry(uword patch, uword base) { entries_.emplace(patch, base); }
+  uword LinkedEntry(uword patch) const {
+    const auto it = entries_.find(patch);
+    return it == entries_.end() ? 0 : it->second;
+  }
 
   // their :97. Patch-side offset in, run target out. A hit means the linker
   // proved this function unchanged, so the base's native code at the paired
@@ -113,6 +90,21 @@ class LinkOracle {                                         // their :27
   RunTargetOffset RunTargetFromBaseOffset(int64_t base_offset) const;
 
  private:
+  LinkOracle(std::unique_ptr<uint8_t[]> backing, size_t header_size);
+  static constexpr int32_t kMagic = 0x544c4253;  // SBLT
+  struct Run {
+    int32_t patch;
+    int32_t base;
+    int32_t length;
+  };
+  std::vector<Run> runs_;
+  std::unordered_map<uword, uword> entries_;
+
+  // 校验三列变长整数，按需保存连续索引段。
+  static bool DecodeRuns(const uint8_t* buffer,
+                         size_t size,
+                         std::vector<Run>* runs);
+
   // their :31. Little-endian, matching the writer in tools/linker.py.
   static int32_t int32_in(const uint8_t* buffer, size_t offset);
 
