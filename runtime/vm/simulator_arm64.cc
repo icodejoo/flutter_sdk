@@ -2092,8 +2092,13 @@ bool Simulator::DecodeSimulatorToNativeTransition(Instr* instr) {
   //    guard, and DoRedirectedFfiCall resumes past the blr, so it never gets
   //    here.
   // A blr to anything but a redirection would have the simulator interpret
-  // host code, so that is refused rather than carried on.
+  // host code, so on an arm64 host that is refused rather than carried on.
+  // On any other host there is no CPU to hand an arm64 target to, and the
+  // only targets that reach here are arm64 code generated for the simulator
+  // (IRTest_FfiCallInstrLeafDoesntSpill assembles one); upstream simulates
+  // those, so carry on and let the blr be simulated as upstream does.
   if (imm == Instr::kCallFFIOnCPUCode) {
+#if defined(__aarch64__)
     Instr* call = Instr::At(reinterpret_cast<uword>(instr) + Instr::kInstrSize);
     if (IsBlrInstruction(call) &&
         Redirection::FunctionForRedirect(
@@ -2104,6 +2109,9 @@ bool Simulator::DecodeSimulatorToNativeTransition(Instr* instr) {
           "simulator redirection; calling a native target on the CPU from "
           "this hypercall is not implemented",
           name, reinterpret_cast<uword>(instr), call->InstructionBits());
+#else
+    return true;
+#endif  // defined(__aarch64__)
   }
   if (imm != Instr::kRunDartOnCPUCode) {
     FATAL("Simulator->CPU hypercall %s (brk #0x%x) is not implemented", name,

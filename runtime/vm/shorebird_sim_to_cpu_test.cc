@@ -11,12 +11,6 @@
 
 namespace dart {
 
-// A trivial native function: multiply by 2.
-static int64_t ShorebirdTestNativeDoubler(int64_t x,
-    int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t) {
-  return x * 2;
-}
-
 // Test: Link table API set/remove.
 ISOLATE_UNIT_TEST_CASE(ShorebirdSimToCpu_LinkTableAPI) {
   Simulator* sim = Simulator::Current();
@@ -27,6 +21,19 @@ ISOLATE_UNIT_TEST_CASE(ShorebirdSimToCpu_LinkTableAPI) {
   EXPECT(sim->IsLinkedFunction(fake_sim));
   sim->SetLinkedFunction(fake_sim, 0);
   EXPECT(!sim->IsLinkedFunction(fake_sim));
+}
+
+// The tests guarded by HOST_ARCH_ARM64 hand control from the Simulator to a
+// host C function and expect the CPU to run it. That only means anything when
+// the host CPU is the simulated architecture: on an x64 host the "native"
+// target is x86 code, which the Simulator would decode as arm64 (CI run
+// 52248842848 caught it executing an x86 prologue, 0xe5894855). Shorebird runs
+// this path on arm64 only, so these tests are compiled for arm64 hosts only.
+#if defined(HOST_ARCH_ARM64)
+// A trivial native function: multiply by 2.
+static int64_t ShorebirdTestNativeDoubler(int64_t x,
+    int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t) {
+  return x * 2;
 }
 
 // Test: BLR to a linked address calls native code and returns 21*2 = 42.
@@ -146,6 +153,7 @@ ISOLATE_UNIT_TEST_CASE(ShorebirdSimToCpu_InterruptPending) {
   thr->GetAndClearInterrupts();
   sim->SetLinkedFunction(target, 0);
 }
+#endif  // defined(HOST_ARCH_ARM64)
 
 // The nine imm16 values and their names are read out of their binary, so a
 // typo in the block is worth catching -- the range has to stay contiguous and
@@ -167,6 +175,8 @@ ISOLATE_UNIT_TEST_CASE(ShorebirdSimToCpu_HypercallBlockIsContiguous) {
   EXPECT(Simulator::NameOfSimToCpuHypercall(Instr::kBreakPointCode) == nullptr);
 }
 
+// HOST_ARCH_ARM64 for the reason given above ShorebirdTestNativeDoubler.
+#if defined(HOST_ARCH_ARM64)
 // F162: the kRunDartOnCPUCode native-call escape (see constants_arm64.h,
 // simulator_arm64.cc:DecodeSimulatorToNativeTransition) is independent of
 // InvokeDartCode's CPU-shape reentry (dart_entry.cc) but shares the same
@@ -297,6 +307,7 @@ ISOLATE_UNIT_TEST_CASE_WITH_EXPECTATION(ShorebirdSimToCpu_DeepRecursion_ToFloor,
 
   g_f162_deep_recursion_code = nullptr;
 }
+#endif  // defined(HOST_ARCH_ARM64)
 
 }  // namespace dart
 #endif  // TARGET_ARCH_ARM64 && DART_INCLUDE_SIMULATOR

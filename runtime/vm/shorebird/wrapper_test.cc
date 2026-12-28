@@ -172,11 +172,19 @@ VM_UNIT_TEST_CASE(WrapperLayout_MappingSizeAndAlignment) {
 VM_UNIT_TEST_CASE(WrapperLayout_CodeSizeComesFromTheCallback) {
   EXPECT_EQ(static_cast<uword>(kTestStubSize), TestLayout().CodeSize());
   EXPECT_EQ(static_cast<uword>(0), EmptyStubLayout().CodeSize());
+}
 
-  // Both production configs report a real stub. This used to assert the
-  // opposite for CPU->Sim, which is how a stale GetStubCodeRange survived: the
-  // test agreed with it. Asserting non-zero means the next config to lose its
-  // stub is a failure rather than an expectation.
+// Both production configs report a real stub. This used to assert the
+// opposite for CPU->Sim, which is how a stale GetStubCodeRange survived: the
+// test agreed with it. Asserting non-zero means the next config to lose its
+// stub is a failure rather than an expectation.
+//
+// An isolate test, not a VM one: since Dart 3.14 the stubs live in the
+// isolate group's Roots, reached through a thread-local Roots::current_. A VM
+// unit test has no isolate entered, so whether a stub is visible there depended
+// on what the test thread happened to have left in that slot -- set on the
+// Linux CI host, empty on macOS (CI run 52260712444).
+ISOLATE_UNIT_TEST_CASE(WrapperLayout_ProductionConfigsReportARealStub) {
   EXPECT(Layout::fromTemplate<WrapperLayout<CPUToSimConfig>>().CodeSize() > 0);
   EXPECT(Layout::fromTemplate<WrapperLayout<SimToCPUConfig>>().CodeSize() > 0);
 }
