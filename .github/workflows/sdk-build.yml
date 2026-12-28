@@ -1,0 +1,101 @@
+# 复刻 dart-sdk（Shorebird 闭源 dart-sdk 的自研实现）在 GitHub Actions 上编译。
+# main 分支不是 SDK：本工作流检出 inputs.branch（默认 shorebird-3.14.4）作为 sdk/，用 gclient 同步依赖后编译。
+# 用 ninja -k 0 一次收集全部编译错误，日志作为产物上传。只手动触发。
+name: sdk-build
+
+on:
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: 要编译的 SDK 分支
+        default: shorebird-3.14.4
+      run_tests:
+        description: 编译成功后跑 run_vm_tests（x64 release）
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: release-x64
+            mode: release
+            arch: x64
+            out: ReleaseX64
+            gn_args: ""
+            targets: run_vm_tests gen_snapshot dartaotruntime analyze_snapshot
+          - name: product-simarm64
+            mode: product
+            arch: simarm64
+            out: ProductSIMARM64
+            gn_args: ""
+            targets: gen_snapshot dartaotruntime
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          sudo docker image prune --all --force || true
+          df -h /
+
+      - name: depot_tools
+        run: |
+          git clone --depth 1 https://chromium.googlesource.com/chromium/tools/depot_tools.git "$RUNNER_TEMP/depot_tools"
+          echo "$RUNNER_TEMP/depot_tools" >> "$GITHUB_PATH"
+
+      - name: Checkout SDK and sync dependencies
+        run: |
+          mkdir -p "$RUNNER_TEMP/dart" && cd "$RUNNER_TEMP/dart"
+          cat > .gclient <<'GCLIENT'
+          solutions = [{"name": "sdk", "url": "https://github.com/icodejoo/flutter_sdk.git",
+                        "deps_file": "DEPS", "managed": False, "custom_deps": {}}]
+          GCLIENT
+          git clone --depth 1 --branch "${{ inputs.branch }}" https://github.com/icodejoo/flutter_sdk.git sdk
+          git -C sdk log --oneline -1
+          gclient sync --no-history --shallow -j 8
+          df -h /
+
+      - name: Build (${{ matrix.name }})
+        working-directory: ${{ runner.temp }}/dart/sdk
+        run: |
+          set -o pipefail
+          GN_ARGS=()
+          if [ -n "${{ matrix.gn_args }}" ]; then GN_ARGS=(--gn-args="${{ matrix.gn_args }}"); fi
+          python3 tools/gn.py --mode ${{ matrix.mode }} --arch ${{ matrix.arch }} --no-rbe "${GN_ARGS[@]}"
+          set +e
+          buildtools/ninja/ninja -C out/${{ matrix.out }} -k 0 ${{ matrix.targets }} 2>&1 | tee "$RUNNER_TEMP/build.log"
+          rc=${PIPESTATUS[0]}
+          set -e
+          {
+            echo "### ${{ matrix.name }}: ninja exit $rc"
+            echo "FAILED steps: $(grep -c '^FAILED:' "$RUNNER_TEMP/build.log" || true)"
+            echo '```'
+            grep -E ' error: |^FAILED:' "$RUNNER_TEMP/build.log" | head -60
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit $rc
+
+      - name: run_vm_tests
+        if: ${{ inputs.run_tests && matrix.name == 'release-x64' }}
+        working-directory: ${{ runner.temp }}/dart/sdk
+        run: |
+          set -o pipefail
+          out/ReleaseX64/run_vm_tests --list | wc -l
+          out/ReleaseX64/run_vm_tests All 2>&1 | tail -40 | tee "$RUNNER_TEMP/run_vm_tests.log"
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sdk-build-${{ matrix.name }}
+          retention-days: 7
+          path: |
+            ${{ runner.temp }}/build.log
+            ${{ runner.temp }}/run_vm_tests.log
