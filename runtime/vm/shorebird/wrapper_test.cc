@@ -4,8 +4,12 @@
 
 #include "vm/shorebird/wrapper.h"
 
+#if defined(DART_HOST_OS_MACOS)
 #include <mach/mach.h>
-#include <mach/mach_vm.h>
+#include <mach/vm_map.h>
+#if defined(HOST_ARCH_ARM64E)
+#include <ptrauth.h>
+#endif
 
 #include "platform/utils.h"
 #include "vm/isolate.h"
@@ -28,7 +32,11 @@ static int testFunction(int x) {
 static constexpr intptr_t kTestStubSize = 64;
 
 static uword TestStubStart() {
-  return reinterpret_cast<uword>(&testFunction);
+  auto* function = &testFunction;
+#if defined(HOST_ARCH_ARM64E)
+  function = ptrauth_strip(function, ptrauth_key_function_pointer);
+#endif
+  return reinterpret_cast<uword>(function);
 }
 
 static void TestStubCodeRange(uword& code_start, uword& code_end) {
@@ -203,7 +211,11 @@ VM_UNIT_TEST_CASE(WrapperAllocator_DuplicatedStubIsExecutable) {
   EXPECT_EQ(page + ExpectedFirstWrapperOffset(), wrapper);
 
   auto duplicate = reinterpret_cast<int (*)(int)>(wrapper);
-  EXPECT(reinterpret_cast<uword>(duplicate) != TestStubStart());
+  EXPECT(wrapper != TestStubStart());
+#if defined(HOST_ARCH_ARM64E)
+  duplicate = ptrauth_sign_unauthenticated(duplicate,
+                                          ptrauth_key_function_pointer, 0);
+#endif
   EXPECT_EQ(246, duplicate(123));
 }
 
@@ -335,20 +347,23 @@ VM_UNIT_TEST_CASE(WrapperAllocator_RollsOntoANewPageWhenFull) {
   EXPECT(allocator.ContainsEntryPoint(overflow, nullptr));
 }
 
-// True if a mapped region begins at exactly this address. mach_vm_region
+// True if a mapped region begins at exactly this address. vm_region_64
 // reports the first region at or above the address it is given, so a freed
 // page makes it report the next one up instead, at a higher address.
 static bool RegionStartsAt(uword address) {
-  mach_vm_address_t addr = static_cast<mach_vm_address_t>(address);
-  mach_vm_size_t size = 0;
+  vm_address_t addr = address;
+  vm_size_t size = 0;
   vm_region_basic_info_data_64_t info;
   mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
   mach_port_t object_name = MACH_PORT_NULL;
   const kern_return_t kr =
-      mach_vm_region(mach_task_self(), &addr, &size, VM_REGION_BASIC_INFO_64,
-                     reinterpret_cast<vm_region_info_t>(&info), &count,
-                     &object_name);
-  return kr == KERN_SUCCESS && addr == static_cast<mach_vm_address_t>(address);
+      vm_region_64(mach_task_self(), &addr, &size, VM_REGION_BASIC_INFO_64,
+                   reinterpret_cast<vm_region_info_t>(&info), &count,
+                   &object_name);
+  if (object_name != MACH_PORT_NULL) {
+    mach_port_deallocate(mach_task_self(), object_name);
+  }
+  return kr == KERN_SUCCESS && addr == address;
 }
 
 // Wrapper pages must be unmapped when the allocator dies. The two checks made
@@ -452,3 +467,4 @@ ISOLATE_UNIT_TEST_CASE(WrapperAllocator_RoundTripsThroughBothDirections) {
 
 }  // namespace shorebird
 }  // namespace dart
+#endif  // defined(DART_HOST_OS_MACOS)
