@@ -16,10 +16,15 @@ def _cond(cond: str) -> str:
     return re.sub(r"[\s\\]+", " ", cond).strip()
 
 
-def _values(body: str) -> list[str]:
-    """段内的赋值语句，去掉排版差异（clang-format 换行）。"""
+def _values(body: str) -> dict[str, str]:
+    """段内的 名字 -> 值，与排版（clang-format 换行、空白）无关。"""
     flat = re.sub(r"\s+", " ", body)
-    return [s.strip() for s in flat.split(";") if "=" in s]
+    out = {}
+    for stmt in flat.split(";"):
+        if "=" in stmt:
+            lhs, rhs = stmt.split("=", 1)
+            out[lhs.split()[-1]] = re.sub(r"\s+", "", rhs)
+    return out
 
 
 def sections(text: str) -> dict:
