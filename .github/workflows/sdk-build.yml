@@ -10,7 +10,7 @@ on:
         description: 要编译的 SDK 分支
         default: shorebird-3.14.4
       run_tests:
-        description: 编译成功后跑 run_vm_tests（x64 release）
+        description: 编译成功后跑 run_vm_tests（release simarm64）
         type: boolean
         default: false
 
@@ -23,10 +23,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: release-x64
+          # 复刻版只支持 ARM64 系目标（14 个 Shorebird 存根只有 ARM64 生成器）；
+          # Linux x64 宿主上用 simarm64 跑 run_vm_tests。
+          - name: release-simarm64
             mode: release
-            arch: x64
-            out: ReleaseX64
+            arch: simarm64
+            out: ReleaseSIMARM64
             gn_args: ""
             targets: run_vm_tests gen_snapshot dartaotruntime analyze_snapshot
           - name: product-simarm64
@@ -77,18 +79,18 @@ jobs:
             echo "### ${{ matrix.name }}: ninja exit $rc"
             echo "FAILED steps: $(grep -c '^FAILED:' "$RUNNER_TEMP/build.log" || true)"
             echo '```'
-            grep -E ' error: |^FAILED:' "$RUNNER_TEMP/build.log" | head -60
+            grep -E ' error: |^FAILED:' "$RUNNER_TEMP/build.log" | head -60 || true
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           exit $rc
 
       - name: run_vm_tests
-        if: ${{ inputs.run_tests && matrix.name == 'release-x64' }}
+        if: ${{ inputs.run_tests && matrix.name == 'release-simarm64' }}
         working-directory: ${{ runner.temp }}/dart/sdk
         run: |
           set -o pipefail
-          out/ReleaseX64/run_vm_tests --list | wc -l
-          out/ReleaseX64/run_vm_tests All 2>&1 | tail -40 | tee "$RUNNER_TEMP/run_vm_tests.log"
+          out/ReleaseSIMARM64/run_vm_tests --list | wc -l
+          out/ReleaseSIMARM64/run_vm_tests All 2>&1 | tail -40 | tee "$RUNNER_TEMP/run_vm_tests.log"
 
       - name: Upload logs
         if: always()
