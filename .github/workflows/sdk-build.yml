@@ -26,22 +26,37 @@ jobs:
           # 复刻版只支持 ARM64 系目标（14 个 Shorebird 存根只有 ARM64 生成器）；
           # Linux x64 宿主上用 simarm64 跑 run_vm_tests。
           - name: release-simarm64
+            os: ubuntu-latest
             mode: release
             arch: simarm64
-            out: ReleaseSIMARM64
+            out: out/ReleaseSIMARM64
             gn_args: ""
+            tests: true
+            targets: run_vm_tests gen_snapshot dartaotruntime analyze_snapshot
+          # ARM64 宿主上跑 SIMARM64（上游 690b380a6a3 的配置）：Shorebird 的「模拟器 → CPU 原生」
+          # 切换只有宿主是 ARM64 时才能真正执行，ShorebirdSimToCpu 等用例要在这里验证。
+          - name: mac-release-simarm64
+            os: macos-15
+            mode: release
+            arch: simarm64
+            out: xcodebuild/ReleaseSIMARM64
+            gn_args: ""
+            tests: true
             targets: run_vm_tests gen_snapshot dartaotruntime analyze_snapshot
           - name: product-simarm64
+            os: ubuntu-latest
             mode: product
             arch: simarm64
-            out: ProductSIMARM64
+            out: out/ProductSIMARM64
             gn_args: ""
+            tests: false
             targets: gen_snapshot dartaotruntime
     name: ${{ matrix.name }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 300
     steps:
       - name: Free disk space
+        if: runner.os == 'Linux'
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
           sudo docker image prune --all --force || true
@@ -72,7 +87,7 @@ jobs:
           if [ -n "${{ matrix.gn_args }}" ]; then GN_ARGS=(--gn-args="${{ matrix.gn_args }}"); fi
           python3 tools/gn.py --mode ${{ matrix.mode }} --arch ${{ matrix.arch }} --no-rbe "${GN_ARGS[@]}"
           set +e
-          buildtools/ninja/ninja -C out/${{ matrix.out }} -k 0 ${{ matrix.targets }} 2>&1 | tee "$RUNNER_TEMP/build.log"
+          buildtools/ninja/ninja -C ${{ matrix.out }} -k 0 ${{ matrix.targets }} 2>&1 | tee "$RUNNER_TEMP/build.log"
           rc=${PIPESTATUS[0]}
           set -e
           {
@@ -85,7 +100,7 @@ jobs:
           exit $rc
 
       - name: run_vm_tests
-        if: ${{ inputs.run_tests && matrix.name == 'release-simarm64' }}
+        if: ${{ inputs.run_tests && matrix.tests }}
         working-directory: ${{ runner.temp }}/dart/sdk
         run: |
           set -o pipefail
@@ -95,7 +110,7 @@ jobs:
           rc=$?
           set -e
           {
-            echo "### run_vm_tests (vm/cc, release simarm64): test.py exit $rc"
+            echo "### run_vm_tests (vm/cc, ${{ matrix.name }}): test.py exit $rc"
             echo '```'
             grep -E "^(FAILED|Done|=== )|unexpected|tests failed|\[[0-9]+:[0-9]+ \|" "$RUNNER_TEMP/run_vm_tests.log" | tail -40 || true
             echo '```'
