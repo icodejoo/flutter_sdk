@@ -83,11 +83,8 @@ ISOLATE_UNIT_TEST_CASE(Shorebird_NativeEntryOffsetsGuardFullCodeSnapshots) {
 //
 // The Sim->CPU shared body reaches it with a single
 //   ldr x17, [THR, #<offset>]        (kEightBytes)
-// which on arm64 encodes the offset as a 12-bit immediate scaled by 8. Their
-// 0x8d8 satisfies that trivially, and so does ours since F147 (same offset);
-// the assembler's own predicate still decides -- not an open-coded bound that
-// could drift from the encoder -- because other configurations lay Thread out
-// differently.
+// which on arm64 encodes the offset as a 12-bit immediate scaled by 8.
+// Check that range on every target and the actual encoder on ARM64.
 ISOLATE_UNIT_TEST_CASE(Thread_IsSimulatingIsReachableFromGeneratedCode) {
   // `thread` is supplied by ISOLATE_UNIT_TEST_CASE.
   //
@@ -102,9 +99,12 @@ ISOLATE_UNIT_TEST_CASE(Thread_IsSimulatingIsReachableFromGeneratedCode) {
 
   const intptr_t offset = Thread::is_simulating_offset();
   EXPECT(Utils::IsAligned(offset, static_cast<intptr_t>(sizeof(uword))));
+  EXPECT(Utils::IsUint(12, offset / 8));
+#if defined(TARGET_ARCH_ARM64)
   EXPECT(compiler::Address::CanHoldOffset(static_cast<int32_t>(offset),
                                           compiler::Address::Offset,
                                           compiler::kEightBytes));
+#endif
 }
 
 // F147: pin the four non-compressed ARM64 layouts to the 3.14 anchors.
@@ -142,13 +142,8 @@ ISOLATE_UNIT_TEST_CASE(StubCode_ShorebirdWrappersExist) {
   EXPECT(StubCode::TransitionDartToCpuIfNeeded().Size() > 0);
 }
 
-// Size of the placeholder shared body: one Breakpoint instruction. Only CPU->Sim
-// still uses it -- its 272-byte body is Phase D. Asserting the placeholder size
-// exactly means this breaks loudly the moment that body lands, which is what
-// should happen: the assertion has to be updated in the same change that makes
-// it wrong. Sim->CPU no longer uses it and is checked against their real 28.
-// The landing pad array is the half we can reproduce exactly today: their pad count
-// and pad size are both known, so pads * pad_size is a byte-level oracle.
+#if defined(TARGET_ARCH_ARM64)
+// The pad sizes, instruction words and register numbers below are ARM64 ABI.
 ISOLATE_UNIT_TEST_CASE(StubCode_ShorebirdWrapperPadArraysAreExact) {
   using Layout = WrapperAllocator::Layout;
 
@@ -182,9 +177,8 @@ ISOLATE_UNIT_TEST_CASE(StubCode_ShorebirdWrapperPadArraysAreExact) {
 // register R9-vs-IP0 and the stub names both slipped past size checks earlier in
 // this work -- so the bytes themselves are compared. Six of the seven are
 // position independent and must equal theirs exactly. The fourth encodes
-// Thread::is_simulating_'s offset, 0x8d8 for them and (since F147) for us on
-// arm64 without compressed pointers; it is checked by re-deriving the encoding
-// from the accessor, so it stays right in configurations where it is not.
+// Thread::is_simulating_'s offset. Derive it from the current layout and
+// independently check the reference encoding at their offset (0x8d8).
 ISOLATE_UNIT_TEST_CASE(StubCode_ShorebirdSimToCpuBodyMatchesTheirBytes) {
   using Layout = WrapperAllocator::Layout;
   const Layout l = Layout::fromTemplate<WrapperLayout<SimToCPUConfig>>();
@@ -212,6 +206,17 @@ ISOLATE_UNIT_TEST_CASE(StubCode_ShorebirdSimToCpuBodyMatchesTheirBytes) {
   EXPECT_EQ(0xd61f0200u, w[6]);  // br   x16
 }
 
+/// 校验从 THR 复制线程指针，再按当前线程布局读取模拟器的两条 ARM64 指令。
+static void CheckSimulatorLoad(const uint32_t* words, uint32_t reg) {
+  const intptr_t offset = Thread::simulator_offset();
+  EXPECT(Utils::IsAligned(offset, static_cast<intptr_t>(8)));
+  EXPECT(Utils::IsUint(12, offset / 8));
+  EXPECT_EQ(0xaa0003e0u | (static_cast<uint32_t>(THR) << 16) | reg, words[0]);
+  EXPECT_EQ(0xf9400000u | (static_cast<uint32_t>(offset / 8) << 10) |
+                (reg << 5) | reg,
+            words[1]);
+}
+
 // The 68 words of the CPU->Sim shared body. Unlike the Sim->CPU body, these were
 // transcribed from their *emitted* stub rather than from their generator: their
 // gen_snapshot writes every stub into the snapshot it produces and the ELF keeps
@@ -220,12 +225,9 @@ ISOLATE_UNIT_TEST_CASE(StubCode_ShorebirdSimToCpuBodyMatchesTheirBytes) {
 // 9 and 10 resolve every displacement in it to a named Thread or Simulator
 // field.
 //
-// 60 of the 68 are position independent and are pinned as literals. The other
-// eight encode a Thread offset (theirs at 0x8d8..0x900 mid-struct, ours at the
-// same offsets since F147), so those are re-derived from the offset accessors
-// instead. A literal there would break the moment anyone adds a Thread field,
-// and would be pinning our layout rather than their instruction; the layout
-// itself is pinned once, in Shorebird_ThreadFieldOffsetsEqualTheirs.
+// Derive Thread displacements from the accessors. Since 3.14 the simulator
+// belongs to the thread, so the pair at [6..7] starts with MOV, not an
+// isolate load. The layout is pinned in Shorebird_ThreadFieldOffsetsEqualTheirs.
 ISOLATE_UNIT_TEST_CASE(StubCode_ShorebirdCpuToSimBodyMatchesTheirBytes) {
   using Layout = WrapperAllocator::Layout;
   const Layout l = Layout::fromTemplate<WrapperLayout<CPUToSimConfig>>();
@@ -250,10 +252,7 @@ ISOLATE_UNIT_TEST_CASE(StubCode_ShorebirdCpuToSimBodyMatchesTheirBytes) {
       0xb4000051u,  // [4]
       0xd61f0160u,  // [5]
       0u,  // [6] derived below
-      0u,  // [7] derived below: LDR x10,[x10,#Thread::simulator_offset()]
-            //   exempt: Shorebird reorganised Isolate's private members so their
-            //   simulator_ sits at Isolate+0x20; ours is at a different offset
-            //   because we cannot reorganise without regenerating 16 offset tables
+      0u,  // [7] load the thread's simulator
       0xf901894bu,  // [8]
       0xf901894bu,  // [9]
       0xf9003d4fu,  // [10]
@@ -325,12 +324,7 @@ ISOLATE_UNIT_TEST_CASE(StubCode_ShorebirdCpuToSimBodyMatchesTheirBytes) {
   constexpr uint32_t kStr = 0xf9000000u;
 
   EXPECT_EQ(ldst_thr(kLdr, Thread::is_simulating_offset(), 17), w[3]);
-  EXPECT_EQ(0xaa0003e0u | (static_cast<uint32_t>(THR) << 16) | 10u, w[6]);
-  // Load the per-thread simulator through the copy of THR.
-  EXPECT_EQ(0xF9400000u | (static_cast<uint32_t>(
-                               dart::Thread::simulator_offset() / 8) << 10) |
-                (10u << 5) | 10u,
-            w[7]);
+  CheckSimulatorLoad(&w[6], 10);
   // Their value for reference: LDR x10,[x10,#0x20] (Isolate+0x20 = simulator_).
   EXPECT_EQ(0xf940114au, 0xF9400000u | (uint32_t{0x20 / 8} << 10) |
                              (10u << 5) | 10u);
@@ -382,9 +376,7 @@ ISOLATE_UNIT_TEST_CASE(StubCode_ShorebirdCallSimFromFfiMatchesTheirBytes) {
       0xa9bf7bfdu,  // [0]
       0x910003fdu,  // [1]
       0u,  // [2]  derived
-      0u,  // [3]  derived: LDR x11,[x11,#Thread::simulator_offset()]
-            //   exempt: Shorebird's Isolate has simulator_ at Isolate+0x20;
-            //   ours differs (see CpuToSim [7] comment for full rationale)
+      0u,  // [3]  load the thread's simulator
       0xa9000560u,  // [4]
       0xa9010d62u,  // [5]
       0xa9021564u,  // [6]
@@ -418,12 +410,7 @@ ISOLATE_UNIT_TEST_CASE(StubCode_ShorebirdCallSimFromFfiMatchesTheirBytes) {
     return base | (static_cast<uint32_t>(off / 8) << 10) |
            (static_cast<uint32_t>(THR) << 5) | rt;
   };
-  EXPECT_EQ(0xaa0003e0u | (static_cast<uint32_t>(THR) << 16) | 11u, w[2]);
-  // Load the per-thread simulator through the copy of THR.
-  EXPECT_EQ(0xF9400000u | (static_cast<uint32_t>(
-                               dart::Thread::simulator_offset() / 8) << 10) |
-                (11u << 5) | 11u,
-            w[3]);
+  CheckSimulatorLoad(&w[2], 11);
   EXPECT_EQ(ldst_thr(0xf9400000u,
                      Thread::simulator_call_from_ffi_offset(), 16), w[17]);
 
@@ -503,6 +490,10 @@ static void CheckSimulatorCallNativeStub(const Code& stub, int32_t hypercall) {
 }
 
 ISOLATE_UNIT_TEST_CASE(StubCode_ShorebirdSimulatorCallNativeStubsMatchTheirBytes) {
+  // Pin the BRK ABI independently of the constants used by the generator.
+  EXPECT_EQ(0xb12f, Instr::kCallBootstrapNativeOnCPUCode);
+  EXPECT_EQ(0xb12b, Instr::kCallAutoScopeNativeOnCPUCode);
+  EXPECT_EQ(0xb12c, Instr::kCallNoScopeNativeOnCPUCode);
   CheckSimulatorCallNativeStub(StubCode::SimulatorCallBootstrapNative(),
                                Instr::kCallBootstrapNativeOnCPUCode);
   CheckSimulatorCallNativeStub(StubCode::SimulatorCallAutoScopeNative(),
@@ -600,9 +591,7 @@ ISOLATE_UNIT_TEST_CASE(StubCode_ShorebirdResumeOnSimulatorMatchesTheirBytes) {
       0xb4000051u,  // [3]
       0xd61f0160u,  // [4]
       0u,  // [5]  derived
-      0u,  // [6]  derived: LDR x10,[x10,#Thread::simulator_offset()]
-            //   exempt: Shorebird's Isolate has simulator_ at Isolate+0x20;
-            //   ours differs (see CpuToSim [7] comment for full rationale)
+      0u,  // [6]  load the thread's simulator
       0xf901894bu,  // [7]
       0xf9003d4fu,  // [8]
       0xa909d153u,  // [9]
@@ -675,12 +664,7 @@ ISOLATE_UNIT_TEST_CASE(StubCode_ShorebirdResumeOnSimulatorMatchesTheirBytes) {
             w[1]);
   EXPECT_EQ(ldst_thr(kStr, Thread::simulator_async_resume_pc_offset(), 31),
             w[2]);
-  EXPECT_EQ(0xaa0003e0u | (static_cast<uint32_t>(THR) << 16) | 10u, w[5]);
-  // Load the per-thread simulator through the copy of THR.
-  EXPECT_EQ(0xF9400000u | (static_cast<uint32_t>(
-                               dart::Thread::simulator_offset() / 8) << 10) |
-                (10u << 5) | 10u,
-            w[6]);
+  CheckSimulatorLoad(&w[5], 10);
   EXPECT_EQ(ldst_thr(kLdr, Thread::dart_state_is_on_cpu_offset(), 16), w[21]);
   EXPECT_EQ(ldst_thr(kStr, Thread::dart_state_is_on_cpu_offset(), 16), w[26]);
   EXPECT_EQ(ldst_thr(kLdr, Thread::simulator_csp_offset(), 16), w[27]);
@@ -1009,9 +993,7 @@ ISOLATE_UNIT_TEST_CASE(StubCode_ShorebirdRunDartOnCPUMatchesTheirBytes) {
       0xa9400420u,  // [41]
       0xd63f0200u,  // [42]
       0u,  // [43]  derived
-      0u,  // [44]  derived: LDR x10,[x10,#Thread::simulator_offset()]
-            //   exempt: Shorebird's Isolate has simulator_ at Isolate+0x20;
-            //   ours differs (see CpuToSim [7] comment for full rationale)
+      0u,  // [44]  load the thread's simulator
       0xa9000540u,  // [45]
       0xa9010d42u,  // [46]
       0xa9021544u,  // [47]
@@ -1067,12 +1049,7 @@ ISOLATE_UNIT_TEST_CASE(StubCode_ShorebirdRunDartOnCPUMatchesTheirBytes) {
   EXPECT_EQ(ldst_thr(kLdr, on_cpu, 16), w[25]);
   EXPECT_EQ(ldst_thr(kStr, on_cpu, 16), w[30]);
   EXPECT_EQ(ldst_thr(kStr, csp, 11), w[31]);
-  EXPECT_EQ(0xaa0003e0u | (static_cast<uint32_t>(THR) << 16) | 10u, w[43]);
-  // Load the per-thread simulator through the copy of THR.
-  EXPECT_EQ(0xF9400000u | (static_cast<uint32_t>(
-                               dart::Thread::simulator_offset() / 8) << 10) |
-                (10u << 5) | 10u,
-            w[44]);
+  CheckSimulatorLoad(&w[43], 10);
   EXPECT_EQ(ldst_thr(kLdr, on_cpu, 16), w[66]);
   EXPECT_EQ(ldst_thr(kStr, on_cpu, 16), w[71]);
   EXPECT_EQ(ldst_thr(kLdr, csp, 16), w[72]);
@@ -1156,6 +1133,7 @@ ISOLATE_UNIT_TEST_CASE(StubCode_ShorebirdResumeInterpreterAlreadyMatches) {
   EXPECT_EQ(static_cast<intptr_t>(1),
             CountWord(stub, 0xd2800064u));  // mov x4, #0x3 -- three arguments
 }
+#endif  // defined(TARGET_ARCH_ARM64)
 
 // The Sim->CPU config must report the real stub, not the empty range that stood in while
 // no stub existed. With a real range, EnsureStubPage maps a page and AllocateMetadata can
