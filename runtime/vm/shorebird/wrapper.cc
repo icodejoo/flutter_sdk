@@ -23,8 +23,16 @@ namespace shorebird {
 // constrains only widths: it passed just as happily when stub_page_ was a bare
 // uword and wrapper_pages_ held uwords, which is precisely the bug that made
 // the destructor unable to free anything.
+//
+// Apple only: 0x98 is read from their iOS binary's DWARF, and Layout holds a
+// std::function whose width belongs to the target's C++ library. The Android
+// engine build (engine-android CI run 52272072441) is a different library
+// configuration with no DWARF of theirs to compare against, so asserting 0x98
+// there would assert a guess. The macOS CI job keeps the check alive.
+#if defined(DART_HOST_OS_MACOS)
 static_assert(sizeof(WrapperAllocator) == 0x98,
               "WrapperAllocator must match Shorebird's 0x98 layout");
+#endif
 
 // CPU->Sim. This reported an empty range, with a comment saying the 272-byte
 // body had not been transcribed yet. It has -- Generate\
