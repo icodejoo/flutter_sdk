@@ -492,7 +492,6 @@ int RunAnalyzer(int argc, char** argv) {
   if (compute_dd_table_path != nullptr || slot_mapping_ran) {
     Dart_ExitScope();
     Dart_ShutdownIsolate();
-    delete app_snapshot;
     return 0;
   }
   // Same shape: --dump_object_pool_link_data carries its own path.

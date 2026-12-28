@@ -12,7 +12,7 @@
 
 namespace dart {
 namespace snapshot_analyzer {
-typedef struct {
+typedef struct Dart_SnapshotAnalyzerInformation {
   const uint8_t* snapshot_data;
   const uint8_t* snapshot_text;
   // Byte size of the data region, or zero if unknown.
