@@ -17,6 +17,7 @@
 
 namespace dart {
 
+#if defined(HOST_ARCH_ARM64)
 // Writes `movz x0,#imm; ret` and returns the (non-executable) code address.
 // Non-executable on purpose: it stands in for a patch mapping, which the CPU
 // must not be able to run directly.
@@ -34,6 +35,7 @@ static uword EmitSimOnlyAdd(VirtualMemory* mem) {
   code[1] = 0xD65F03C0u;  // ret
   return reinterpret_cast<uword>(code);
 }
+#endif  // defined(HOST_ARCH_ARM64)
 
 VM_UNIT_TEST_CASE(ShorebirdCpuToSim_RegionGeometry) {
   // The trampoline body recovers its region start by masking its own PC, so the
@@ -49,6 +51,7 @@ VM_UNIT_TEST_CASE(ShorebirdCpuToSim_RegionGeometry) {
   EXPECT_EQ(base, SimBridge::RegionStart(base + SimBridge::RegionSize() - 1));
 }
 
+#if defined(HOST_ARCH_ARM64)
 VM_UNIT_TEST_CASE(ShorebirdCpuToSim_AllocateAndLookup) {
   SimBridge::Init();
 
@@ -151,6 +154,15 @@ ISOLATE_UNIT_TEST_CASE(ShorebirdCpuToSim_ManyTrampolinesDistinct) {
   }
   SimBridge::Cleanup();
 }
+
+#else
+/// 跨架构宿主不能返回可被误当作本机函数调用的 ARM64 地址。
+VM_UNIT_TEST_CASE(ShorebirdCpuToSim_NoNativeTemplateOnCrossHost) {
+  SimBridge::Init();
+  EXPECT_EQ(static_cast<uword>(0), SimBridge::Allocate(0x1000));
+  SimBridge::Cleanup();
+}
+#endif  // defined(HOST_ARCH_ARM64)
 
 }  // namespace dart
 

@@ -4,6 +4,8 @@
 
 #if defined(TARGET_ARCH_ARM64) && defined(SIMULATOR_AVAILABLE)
 
+#include <string.h>
+
 #include "vm/sim_transition.h"
 #include "vm/simulator.h"
 
@@ -48,29 +50,34 @@ void SimBridge::Cleanup() {
   lock_ = nullptr;
 }
 
+#if defined(HOST_ARCH_ARM64)
 extern "C" {
-// Defined in sim_bridge_arm64.S; these are addresses in the signed __TEXT.
-extern void SimBridgeTemplateStart();
-extern void SimBridgeTemplateBody();
-extern void SimBridgeTemplateEnd();
+// Address labels in sim_bridge_arm64.S, never called as C functions.
+extern const uint8_t SimBridgeTemplateStart[];
+extern const uint8_t SimBridgeTemplateEnd[];
 }
+#endif
 
 bool SimBridge::EnsureTemplateLocked() {
   ASSERT(lock_->IsOwnedByCurrentThread());
+#if !defined(HOST_ARCH_ARM64)
+  // A cross-target simulator cannot execute the native ARM64 template.
+  return false;
+#else
   if (template_region_ != nullptr) return true;
 
   // C2: the template is code that already exists in __TEXT, so nothing here
   // writes or mprotects executable memory. That is what makes this work on iOS,
   // where creating executable pages is impossible and only vm_remap of an
   // existing executable mapping is allowed.
-  const uword start = reinterpret_cast<uword>(&SimBridgeTemplateStart);
-  const uword end = reinterpret_cast<uword>(&SimBridgeTemplateEnd);
+  const uword start = reinterpret_cast<uword>(SimBridgeTemplateStart);
+  const uword end = reinterpret_cast<uword>(SimBridgeTemplateEnd);
 
   // The .S file aligns the template to 16 KB, so it begins on a page boundary
   // and the region arithmetic in the body stays valid after duplication.
   ASSERT(Utils::IsAligned(start, kPageSize));
   // The RX half must cover the whole template.
-  ASSERT((end - start) <= static_cast<uword>(kRXSize));
+  if (end <= start || end - start > static_cast<uword>(kRXSize)) return false;
   // The offset baked into the assembly has to agree with the C++ geometry.
   ASSERT(EnterFnOffset() == 32768);
 
@@ -79,24 +86,31 @@ bool SimBridge::EnsureTemplateLocked() {
   template_region_ =
       VirtualMemory::ForImagePage(reinterpret_cast<void*>(start), end - start);
   return template_region_ != nullptr;
+#endif  // defined(HOST_ARCH_ARM64)
 }
 
 bool SimBridge::AddRegionLocked() {
   ASSERT(lock_->IsOwnedByCurrentThread());
   if (!EnsureTemplateLocked()) return false;
 
-  // Not executable: DuplicateRX supplies the executable mapping via vm_remap,
-  // which is the only way to obtain executable pages on iOS AOT.
+  // Start with writable storage for the template and its adjacent data.
   VirtualMemory* region = VirtualMemory::AllocateAligned(
       RegionSize(), RegionAlignment(), /*is_executable=*/false,
       "SimBridge::Region");
   if (region == nullptr) return false;
 
-  // Overwrites the first kRXSize bytes only; the RW half stays writable.
+#if defined(DART_HOST_OS_MACOS)
+  // The template is always signed image code, including in JIT builds.
   if (!template_region_->DuplicateRX(region)) {
     delete region;
     return false;
   }
+#else
+  // Follow FfiCallbackMetadata: publish code without protecting target slots.
+  memcpy(region->address(), template_region_->address(),  // NOLINT
+         template_region_->size());
+  VirtualMemory::WriteProtectCode(region->address(), kRXSize);
+#endif
 
   *reinterpret_cast<uword*>(region->start() + EnterFnOffset()) =
       reinterpret_cast<uword>(&SimBridge::EnterSimulatorFromNative);

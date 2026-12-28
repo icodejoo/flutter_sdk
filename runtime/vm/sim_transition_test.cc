@@ -88,6 +88,7 @@ VM_UNIT_TEST_CASE(SimTransition_QueryUsesInnermost) {
   EXPECT(!SimTransition::StackFrameIsSimulating(outer_b));
 }
 
+#if defined(HOST_ARCH_ARM64)
 // The bridge must leave the chain exactly as it found it, including when the
 // simulated target returns normally.
 ISOLATE_UNIT_TEST_CASE(SimTransition_BridgeBalancesTheChain) {
@@ -114,6 +115,7 @@ ISOLATE_UNIT_TEST_CASE(SimTransition_BridgeBalancesTheChain) {
   SimBridge::Free(t);
   SimBridge::Cleanup();
 }
+#endif  // defined(HOST_ARCH_ARM64)
 
 }  // namespace dart
 

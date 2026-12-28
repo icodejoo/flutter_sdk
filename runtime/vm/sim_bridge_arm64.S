@@ -42,19 +42,27 @@
 .text
 .align 14                      // 16 KB, so the template starts page-aligned.
 
-.globl _SimBridgeTemplateStart
-_SimBridgeTemplateStart:
+#if defined(__APPLE__)
+#define C_SYMBOL(name) _##name
+#else
+#define C_SYMBOL(name) name
+#endif
+
+.globl C_SYMBOL(SimBridgeTemplateStart)
+C_SYMBOL(SimBridgeTemplateStart):
+1:
 
 .rept TRAMPOLINE_COUNT
     adr x9, .                  // x9 = address of this trampoline
-    b   _SimBridgeTemplateBody
+    b   2f
 .endr
 
-.globl _SimBridgeTemplateBody
-_SimBridgeTemplateBody:
+.globl C_SYMBOL(SimBridgeTemplateBody)
+C_SYMBOL(SimBridgeTemplateBody):
+2:
     // x10 = start of this copy of the template (PC-relative, so it follows the
     // copy after vm_remap rather than pointing back at the original).
-    adr  x10, _SimBridgeTemplateStart
+    adr  x10, 1b
     // x10 -> the helper pointer slot in the RW half.
     add  x10, x10, #(ENTER_FN_OFFSET >> 12), lsl #12
     ldr  x11, [x10]
@@ -63,7 +71,7 @@ _SimBridgeTemplateBody:
     mov  x4, x9
     br   x11
 
-.globl _SimBridgeTemplateEnd
-_SimBridgeTemplateEnd:
+.globl C_SYMBOL(SimBridgeTemplateEnd)
+C_SYMBOL(SimBridgeTemplateEnd):
 
 #endif  // defined(__aarch64__)
