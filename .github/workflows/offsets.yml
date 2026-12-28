@@ -1,0 +1,94 @@
+# 重新生成复刻 SDK 的 runtime_offsets_extracted.h 中 ARM64 段（含压缩指针）。
+# 上游 tools/run_offsets_extractor.dart 要构建 16 套配置，复刻版只保证 ARM64 系能编，
+# 这里只构建 simarm64 / simarm64c × release / product，生成这 8 段后用 tools/merge_offsets.py
+# 合并回原文件，其余段原样保留。非压缩段已被 run_vm_tests 间接验证过，重新生成应当不变，
+# 作为本工具链的「已知为好」读数（规则 4）。只手动触发，产物是新头文件与 diff。
+name: offsets
+
+on:
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: SDK 分支
+        default: shorebird-3.14.4
+
+permissions:
+  contents: read
+
+jobs:
+  extract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: ci
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          df -h /
+
+      - name: depot_tools
+        run: |
+          git clone --depth 1 https://chromium.googlesource.com/chromium/tools/depot_tools.git "$RUNNER_TEMP/depot_tools"
+          echo "$RUNNER_TEMP/depot_tools" >> "$GITHUB_PATH"
+
+      - name: Checkout SDK and sync dependencies
+        env:
+          BRANCH: ${{ inputs.branch }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/dart" && cd "$RUNNER_TEMP/dart"
+          cat > .gclient <<'GCLIENT'
+          solutions = [{"name": "sdk", "url": "https://github.com/icodejoo/flutter_sdk.git",
+                        "deps_file": "DEPS", "managed": False, "custom_deps": {}}]
+          GCLIENT
+          git clone --depth 1 --branch "$BRANCH" https://github.com/icodejoo/flutter_sdk.git sdk
+          git -C sdk log --oneline -1
+          gclient sync --no-history --shallow -j 8
+
+      - name: Build offsets extractors
+        working-directory: ${{ runner.temp }}/dart/sdk
+        run: |
+          for mode in release product; do
+            for arch in simarm64 simarm64c; do
+              python3 tools/build.py --no-rbe -m "$mode" -a "$arch" offsets_extractor offsets_extractor_aotruntime
+            done
+          done
+
+      - name: Extract ARM64 sections and merge
+        working-directory: ${{ runner.temp }}/dart/sdk
+        run: |
+          set -o pipefail
+          H=runtime/vm/compiler/runtime_offsets_extracted.h
+          cp "$H" out/offsets_original.h
+          cp "$H" out/offsets_partial.h
+          # 上游驱动的副本：只跑 ARM64 两种架构，写到 out/offsets_partial.h，不写 Dart 文件、不调 git cl format。
+          python3 - <<'PY'
+          import re
+          src = open('tools/run_offsets_extractor.dart', encoding='utf-8').read()
+          src, n1 = re.subn(r"final archs = \[[^\]]*\];", "final archs = ['simarm64', 'simarm64c'];", src)
+          src, n2 = re.subn(r"'runtime/vm/compiler/runtime_offsets_extracted.h'", "'out/offsets_partial.h'", src)
+          src, n3 = re.subn(r"\n\s*await writeDartFile\(json\);", "\n", src)
+          src, n4 = re.subn(r"\n\s*await run\(\['git', 'cl', 'format', extractedOffsetsFile\]\);", "\n", src)
+          assert (n1, n2, n3, n4) == (1, 1, 1, 1), (n1, n2, n3, n4)
+          open('tools/run_offsets_extractor_arm64.dart', 'w', encoding='utf-8').write(src)
+          PY
+          tools/sdks/dart-sdk/bin/dart tools/run_offsets_extractor_arm64.dart 2>&1 | tee out/extract.log
+          python3 "$GITHUB_WORKSPACE/ci/tools/merge_offsets.py" out/offsets_original.h out/offsets_partial.h "$H" | tee out/merge.log
+          buildtools/linux-x64/clang/bin/clang-format -i "$H"
+          git diff --stat -- "$H"
+          git diff -- "$H" > out/offsets.diff || true
+          # 已知为好的读数：非压缩 ARM64 段必须不变。
+          if grep -E "^CHANGED .*!defined\(DART_COMPRESSED_POINTERS\)" out/merge.log; then
+            echo "::warning::uncompressed ARM64 sections changed -- the tool or its use is suspect"
+          fi
+          mkdir -p "$RUNNER_TEMP/out"
+          cp "$H" out/offsets.diff out/merge.log out/extract.log out/offsets_partial.h "$RUNNER_TEMP/out/"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: offsets
+          path: ${{ runner.temp }}/out
+          retention-days: 7
