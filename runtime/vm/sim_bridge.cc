@@ -89,7 +89,7 @@ bool SimBridge::AddRegionLocked() {
   // which is the only way to obtain executable pages on iOS AOT.
   VirtualMemory* region = VirtualMemory::AllocateAligned(
       RegionSize(), RegionAlignment(), /*is_executable=*/false,
-      /*is_compressed=*/false, "SimBridge::Region");
+      "SimBridge::Region");
   if (region == nullptr) return false;
 
   // Overwrites the first kRXSize bytes only; the RW half stays writable.

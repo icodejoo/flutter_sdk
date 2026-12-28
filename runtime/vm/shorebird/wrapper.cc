@@ -235,8 +235,7 @@ VirtualMemory* WrapperAllocator::AllocateWrapperPage() {
   // needed to find a wrapper's metadata -- that is a constant displacement.
   VirtualMemory* page = VirtualMemory::AllocateAligned(
       layout_.MappingSize(), layout_.MappingAlignment(),
-      /*is_executable=*/false, /*is_compressed=*/false,
-      layout_.wrapper_page_name);
+      /*is_executable=*/false, layout_.wrapper_page_name);
   if (page == nullptr) {
     return nullptr;
   }

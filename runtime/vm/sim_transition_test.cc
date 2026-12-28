@@ -94,8 +94,7 @@ ISOLATE_UNIT_TEST_CASE(SimTransition_BridgeBalancesTheChain) {
   SimBridge::Init();
 
   std::unique_ptr<VirtualMemory> mem(VirtualMemory::Allocate(
-      SimBridge::kPageSize, /*is_executable=*/false, /*is_compressed=*/false,
-      "sim_transition_target"));
+      SimBridge::kPageSize, /*is_executable=*/false, "sim_transition_target"));
   EXPECT(mem != nullptr);
   uint32_t* code = reinterpret_cast<uint32_t*>(mem->address());
   code[0] = 0xD2800000u | ((7u & 0xFFFFu) << 5);  // movz x0, #7

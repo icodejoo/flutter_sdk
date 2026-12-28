@@ -80,8 +80,7 @@ ISOLATE_UNIT_TEST_CASE(ShorebirdCpuToSim_NativeCallEntersSimulator) {
   SimBridge::Init();
 
   std::unique_ptr<VirtualMemory> mem(VirtualMemory::Allocate(
-      SimBridge::kPageSize, /*is_executable=*/false, /*is_compressed=*/false,
-      "cpu_to_sim_target"));
+      SimBridge::kPageSize, /*is_executable=*/false, "cpu_to_sim_target"));
   EXPECT(mem != nullptr);
   const uword target = EmitSimOnlyConstant(mem.get(), 4242);
 
@@ -102,8 +101,7 @@ ISOLATE_UNIT_TEST_CASE(ShorebirdCpuToSim_ForwardsArguments) {
   SimBridge::Init();
 
   std::unique_ptr<VirtualMemory> mem(VirtualMemory::Allocate(
-      SimBridge::kPageSize, /*is_executable=*/false, /*is_compressed=*/false,
-      "cpu_to_sim_add"));
+      SimBridge::kPageSize, /*is_executable=*/false, "cpu_to_sim_add"));
   EXPECT(mem != nullptr);
   const uword target = EmitSimOnlyAdd(mem.get());
 
@@ -125,8 +123,7 @@ ISOLATE_UNIT_TEST_CASE(ShorebirdCpuToSim_ManyTrampolinesDistinct) {
   SimBridge::Init();
 
   std::unique_ptr<VirtualMemory> mem(VirtualMemory::Allocate(
-      SimBridge::kPageSize, /*is_executable=*/false, /*is_compressed=*/false,
-      "cpu_to_sim_many"));
+      SimBridge::kPageSize, /*is_executable=*/false, "cpu_to_sim_many"));
   EXPECT(mem != nullptr);
 
   // Four distinct targets, each returning a different constant.

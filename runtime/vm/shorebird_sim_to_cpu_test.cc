@@ -45,7 +45,7 @@ ISOLATE_UNIT_TEST_CASE(ShorebirdSimToCpu_BasicCall) {
   // could execute a single instruction. It went unnoticed because this file is
   // only compiled into a simulator build, and no automated run ever built one.
   std::unique_ptr<VirtualMemory> mem(VirtualMemory::Allocate(
-      VirtualMemory::PageSize(), false, false, "a2test"));
+      VirtualMemory::PageSize(), false, "a2test"));
   ASSERT(mem != nullptr);
   uint32_t* code = reinterpret_cast<uint32_t*>(mem->address());
   const uint64_t addr = static_cast<uint64_t>(target);
@@ -76,7 +76,7 @@ ISOLATE_UNIT_TEST_CASE(ShorebirdSimToCpu_RunDartOnCpuHypercall) {
   // See the note in ShorebirdSimToCpu_BasicCall: the size must be a multiple of
   // VirtualMemory::PageSize(), which is 16384 here.
   std::unique_ptr<VirtualMemory> mem(VirtualMemory::Allocate(
-      VirtualMemory::PageSize(), false, false, "hypercalltest"));
+      VirtualMemory::PageSize(), false, "hypercalltest"));
   ASSERT(mem != nullptr);
   uint32_t* code = reinterpret_cast<uint32_t*>(mem->address());
   const uint64_t addr = static_cast<uint64_t>(target);
@@ -123,7 +123,7 @@ ISOLATE_UNIT_TEST_CASE(ShorebirdSimToCpu_InterruptPending) {
   EXPECT(thr->HasScheduledInterrupts());  // validate the test's own assumption
 
   std::unique_ptr<VirtualMemory> mem(VirtualMemory::Allocate(
-      VirtualMemory::PageSize(), false, false, "a2test_interrupt"));
+      VirtualMemory::PageSize(), false, "a2test_interrupt"));
   ASSERT(mem != nullptr);
   uint32_t* code = reinterpret_cast<uint32_t*>(mem->address());
   const uint64_t addr = static_cast<uint64_t>(target);
@@ -199,7 +199,7 @@ namespace {
 // mapping a fresh page per recursion level.
 std::unique_ptr<VirtualMemory> BuildRunDartOnCpuEscapeCode(uword native_target) {
   std::unique_ptr<VirtualMemory> mem(VirtualMemory::Allocate(
-      VirtualMemory::PageSize(), false, false, "f162_deep_recursion"));
+      VirtualMemory::PageSize(), false, "f162_deep_recursion"));
   ASSERT(mem != nullptr);
   uint32_t* code = reinterpret_cast<uint32_t*>(mem->address());
   const uint64_t addr = static_cast<uint64_t>(native_target);
