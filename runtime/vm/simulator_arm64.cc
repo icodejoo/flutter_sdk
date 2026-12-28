@@ -1885,12 +1885,14 @@ struct CalloutContext {
 
 extern "C" void SimulatorFfiCalloutTrampoline(CalloutContext*);
 
+#if defined(HOST_ARCH_ARM64)
+// Only arm64 hosts use it: FfiRedirectResumePc below and the
+// kCallFFIOnCPUCode arm of the Sim->CPU hypercalls, both arm64-host only.
 static bool IsBlrInstruction(Instr* instr) {
   constexpr int32_t kRnMask = 0x1f << kRnShift;
   return (instr->InstructionBits() & ~kRnMask) == BLR;
 }
 
-#if defined(HOST_ARCH_ARM64)
 // Where to continue after DoRedirectedFfiCall has made the call on the CPU:
 // past the blr that would otherwise make it again. Upstream always emits
 // `hlt #kSimulatorFfiRedirectCode ; blr x9`, and CallNativeThroughSafepoint
