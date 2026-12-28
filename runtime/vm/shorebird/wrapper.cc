@@ -6,9 +6,10 @@
 
 #include <string.h>
 
-#if defined(DART_TARGET_OS_MACOS) && !defined(DART_TARGET_OS_MACOS_IOS)
+#if defined(DART_HOST_OS_MACOS)
 #include <mach/mach.h>
-#include <mach/mach_vm.h>
+#include <mach/vm_map.h>
+#include "vm/native_symbol.h"
 #endif
 
 #include "vm/stub_code.h"
@@ -134,11 +135,16 @@ uword WrapperAllocator::WrapperOfMetadata(void* metadata) const {
   return reinterpret_cast<uword>(metadata) - MetadataOffset();
 }
 
+/// 返回包装入口所在的可执行映射基址，单映射时偏移为零。
+static uword RXAreaStart(const VirtualMemory* page) {
+  return page->start() + page->OffsetToExecutableAlias();
+}
+
 bool WrapperAllocator::ContainsEntryPoint(uword entry_point, uword* target) {
   const uword page = MappingStart(entry_point);
   bool is_ours = false;
   for (intptr_t i = 0; i < wrapper_pages_.length(); i++) {
-    if (wrapper_pages_[i]->start() == page) {
+    if (RXAreaStart(wrapper_pages_[i]) == page) {
       is_ours = true;
       break;
     }
@@ -194,105 +200,74 @@ void WrapperAllocator::EnsureStubPage() {
   offset_of_first_wrapper_in_page_ = code_start - page_start;
 }
 
-// Whether the mapping containing `address` is one the CPU may execute.
-//
-// This asks DuplicateRX's own documented precondition -- virtual_memory.h:122,
-// "Assumes `this` has RX protection and is codesigned" -- instead of assuming
-// it. vm_remap can only hand back the protection the source already has; it
-// reports it in current_protection, and upstream then asserts that it includes
-// VM_PROT_EXECUTE (virtual_memory_posix.cc:893). So "may we remap?" is exactly
-// "is the source executable?", which is a fact about the mapping and worth
-// reading rather than deriving from a flag: FLAG_use_simulator is the reason
-// the *generated* stub's page is not executable, but it says nothing about a
-// stub range that points into the host binary's own __TEXT, which is what
-// wrapper_test.cc's TestStubCodeRange does.
-#if defined(DART_TARGET_OS_MACOS) && !defined(DART_TARGET_OS_MACOS_IOS)
-static bool IsExecutableMapping(uword address) {
-  mach_vm_address_t region = static_cast<mach_vm_address_t>(address);
-  mach_vm_size_t region_size = 0;
+#if defined(DART_HOST_OS_MACOS)
+/// 只重映射可执行的映像页，避免把模拟器数据页或无签名的 JIT 页当作签名代码。
+static bool CanRemapStub(uword address) {
+#if !defined(DART_PRECOMPILED_RUNTIME)
+  // In JIT builds only a stub in the host image (e.g. TestStubCodeRange)
+  // can be remapped. Generated code must use the JIT allocation path.
+  if (!NativeSymbolResolver::LookupSharedObject(address)) return false;
+#endif
+  vm_address_t region = address;
+  vm_size_t size = 0;
   vm_region_basic_info_data_64_t info;
   mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
   mach_port_t object_name = MACH_PORT_NULL;
-  const kern_return_t status = mach_vm_region(
-      mach_task_self(), &region, &region_size, VM_REGION_BASIC_INFO_64,
+  const kern_return_t status = vm_region_64(
+      mach_task_self(), &region, &size, VM_REGION_BASIC_INFO_64,
       reinterpret_cast<vm_region_info_t>(&info), &count, &object_name);
-  if (status != KERN_SUCCESS) return false;
-  // mach_vm_region answers with the first region at or *after* the address, so
-  // a hole below a mapping would otherwise read as that mapping.
-  if (region > static_cast<mach_vm_address_t>(address)) return false;
-  return (info.protection & VM_PROT_EXECUTE) != 0;
+  if (object_name != MACH_PORT_NULL) {
+    mach_port_deallocate(mach_task_self(), object_name);
+  }
+  // vm_region_64 can return the next region after an unmapped hole.
+  constexpr vm_prot_t kRX = VM_PROT_READ | VM_PROT_EXECUTE;
+  return status == KERN_SUCCESS && region <= address &&
+         (info.protection & kRX) == kRX;
 }
-#endif  // defined(DART_TARGET_OS_MACOS) && !defined(DART_TARGET_OS_MACOS_IOS)
+#endif  // defined(DART_HOST_OS_MACOS)
 
 VirtualMemory* WrapperAllocator::AllocateWrapperPage() {
   EnsureStubPage();
-  if (stub_page_ == nullptr) {
+  if (stub_page_ == nullptr || stub_page_->size() > layout_.rx_mapping_size) {
     return nullptr;
   }
 
-  // Aligning to MappingAlignment() lets MappingStart() recover a page base by
-  // masking, which is how ContainsEntryPoint tests page ownership. It is not
-  // needed to find a wrapper's metadata -- that is a constant displacement.
-  VirtualMemory* page = VirtualMemory::AllocateAligned(
-      layout_.MappingSize(), layout_.MappingAlignment(),
-      /*is_executable=*/false, layout_.wrapper_page_name);
-  if (page == nullptr) {
-    return nullptr;
-  }
-
-  // Copy-on-write duplicate of the stub's code over the RX half. Divergence
-  // stays local to this mapping; nothing writes instructions at runtime.
-  //
-  // ...but only when the source really is executable. When the stub range is a
-  // *generated* stub and the simulator is in charge, it is not: Page::Allocate
-  // (heap/page.cc:76) drops kExecutable whenever FLAG_use_simulator is on,
-  // because generated code is interpreted and never branched to. vm_remap then
-  // hands back current_protection == VM_PROT_READ and DuplicateRX's
-  // postcondition (ASSERT_EQUAL(current_protection & read_execute,
-  // read_execute), virtual_memory_posix.cc:893) is false. That ASSERT is
-  // compiled out of release, which is the only reason this went unseen -- the
-  // mapping it produced was never RX in any simulator build, silently.
-  //
-  // Nor is it a corner case: wrappers exist only to cross between host CPU code
-  // and simulated code, so the production caller
-  // (Deserializer::WrapperForRunTarget) runs in a simulating configuration
-  // every time, and the remap could never deliver there what it promised.
-  //
-  // Upstream meets the same wall and answers it by not remapping:
-  // FfiCallbackMetadata::AllocateTrampolinePage's should_remap_stub_page is
-  // false unless DART_HOST_OS_MACOS && DART_PRECOMPILED_RUNTIME, and its other
-  // branch copies the bytes. Copying is what is wanted here too -- the
-  // simulator *reads* the shared body's instructions out of this page, so the
-  // bytes must be present, but nothing executes them natively, so the page need
-  // not be executable, and it is already allocated non-executable just above.
-  //
-  // ⚠️ What this does NOT reproduce: upstream's simulator path avoids the whole
-  // problem by pointing its stub range at a host-native assembly trampoline
-  // (SimulatorFfiCallbackTrampoline, ffi_callback_metadata.cc:35) rather than at
-  // a generated stub, which keeps the source page RX. Shorebird presumably does
-  // something equivalent for the CPU->Sim direction, where host code must be
-  // able to branch to the wrapper. We have no evidence of what, so this does not
-  // invent one; it makes the page hold the right bytes and leaves that open.
-#if defined(DART_TARGET_OS_MACOS) && !defined(DART_TARGET_OS_MACOS_IOS)
-  const bool can_remap = IsExecutableMapping(stub_page_->start());
-#else
-  const bool can_remap = false;
+  // As in FfiCallbackMetadata::AllocateTrampolinePage, only an Apple JIT
+  // copy needs MAP_JIT or a writable alias of executable memory.
+#if defined(DART_HOST_OS_MACOS)
+  const bool remap = CanRemapStub(stub_page_->start());
 #endif
+#if defined(DART_HOST_OS_MACOS) && !defined(DART_PRECOMPILED_RUNTIME)
+  const bool is_executable = !remap;
+#else
+  const bool is_executable = false;
+#endif
+  VirtualMemory* page = VirtualMemory::AllocateAligned(
+      layout_.MappingSize(), layout_.MappingAlignment(), is_executable,
+      layout_.wrapper_page_name);
+  if (page == nullptr) return nullptr;
 
-  if (!can_remap) {
-    if (stub_page_->size() > page->size()) {
+#if defined(DART_HOST_OS_MACOS)
+  if (remap) {
+    if (!stub_page_->DuplicateRX(page)) {
       delete page;
       return nullptr;
     }
-    memcpy(page->address(), stub_page_->address(),  // NOLINT
-           stub_page_->size());
     return page;
   }
+#endif
 
-#if defined(DART_TARGET_OS_MACOS) && !defined(DART_TARGET_OS_MACOS_IOS)
-  if (!stub_page_->DuplicateRX(page)) {
-    delete page;
-    return nullptr;
+  memcpy(page->address(), stub_page_->address(), stub_page_->size());  // NOLINT
+#if defined(DART_HOST_OS_MACOS) && defined(DART_PRECOMPILED_RUNTIME)
+  // An unsigned, non-executable patch in Apple AOT is simulator input only.
+  VirtualMemory::Protect(page->address(), layout_.rx_mapping_size,
+                         VirtualMemory::kReadOnly);
+#else
+  VirtualMemory::WriteProtectCode(page->address(), layout_.rx_mapping_size);
+  if (page->OffsetToExecutableAlias() != 0) {
+    VirtualMemory::Protect(
+        reinterpret_cast<void*>(RXAreaStart(page) + layout_.rx_mapping_size),
+        layout_.rw_mapping_size, VirtualMemory::kReadWrite);
   }
 #endif
   return page;
@@ -324,7 +299,7 @@ void* WrapperAllocator::AllocateMetadata() {
   // Reserve the pad, then derive its metadata slot the same way the shared body
   // will at run time. Deriving it rather than computing a second, parallel
   // formula is what keeps the two from drifting apart.
-  const uword wrapper = CurrentPage()->start() +
+  const uword wrapper = RXAreaStart(CurrentPage()) +
                         offset_of_first_wrapper_in_page_ +
                         index * layout_.landing_pad_size;
   return MetadataForWrapper(wrapper);

@@ -1154,9 +1154,15 @@ ISOLATE_UNIT_TEST_CASE(WrapperAllocator_UsesTheRealSimToCpuStub) {
   WrapperAllocator allocator(l);
   void* metadata = allocator.AllocateMetadata();
   EXPECT(metadata != nullptr);
+  if (metadata == nullptr) return;
+  static_cast<Metadata*>(metadata)->target_entry_point = code_start;
   const uword wrapper = allocator.WrapperOfMetadata(metadata);
+  EXPECT_NE(code_start, wrapper);
+  EXPECT_EQ(0, memcmp(reinterpret_cast<const void*>(wrapper),
+                      reinterpret_cast<const void*>(code_start), l.CodeSize()));
   uword target = 0;
   EXPECT(allocator.ContainsEntryPoint(wrapper, &target));
+  EXPECT_EQ(code_start, target);
 }
 
 }  // namespace shorebird
