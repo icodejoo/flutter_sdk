@@ -23,7 +23,7 @@ namespace shorebird {
 ISOLATE_UNIT_TEST_CASE(Shorebird_NativeEntryOffsetsGuardFullCodeSnapshots) {
   const Snapshot::Kind kinds[] = {Snapshot::kFullAOT, Snapshot::kFullJIT};
   for (const auto kind : kinds) {
-    char* features = Dart::FeaturesString(thread->isolate_group(), false, kind);
+    char* features = Dart::FeaturesString(thread->isolate_group(), kind);
     const char* marker = " shorebird-native-entry-thr-offsets=";
     const char* location = strstr(features, marker);
     EXPECT(location != nullptr);
